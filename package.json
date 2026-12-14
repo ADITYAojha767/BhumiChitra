@@ -1,0 +1,33 @@
+{
+  "name": "bhumi-chitra",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:ui": "vite --port 4173 --strictPort",
+    "build": "vite build && tsc -p tsconfig.server.json",
+    "preview": "vite preview --port 4173 --strictPort",
+    "server:dev": "tsc -p tsconfig.server.json && node dist-server/server/src/index.js",
+    "server:build": "tsc -p tsconfig.server.json",
+    "server:start": "node dist-server/server/src/index.js",
+    "start": "node dist-server/server/src/index.js",
+    "bench": "tsc -p tsconfig.server.json && node dist-server/server/src/bench.js",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.2.17",
+    "@fastify/cors": "^11.0.0",
+    "fastify": "^5.2.1",
+    "pg": "^8.13.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/pg": "^8.11.11",
+    "jsdom": "^26.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-server/
+.data/
+coverage/
+*.tsbuildinfo
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+.DS_Store
+Thumbs.db

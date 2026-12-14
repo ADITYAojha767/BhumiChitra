@@ -1,0 +1,66 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bhumi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bhumi_chitra_pg_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-bhumi_chitra}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bhumi} -d ${POSTGRES_DB:-bhumi_chitra}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ipfs:
+    image: ipfs/kubo:latest
+    restart: unless-stopped
+    volumes:
+      - ipfs_data:/data/ipfs
+    ports:
+      - "5001:5001"
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs id >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  bhumi-chitra-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ipfs:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3001
+      SERVE_STATIC_DIR: /app/dist
+      DATABASE_URL: postgres://${POSTGRES_USER:-bhumi}:${POSTGRES_PASSWORD:-bhumi_chitra_pg_pass}@postgres:5432/${POSTGRES_DB:-bhumi_chitra}
+      IPFS_API_URL: ${IPFS_API_URL:-http://ipfs:5001}
+      EVIDENCE_ENCRYPTION_KEY_HEX: ${EVIDENCE_ENCRYPTION_KEY_HEX:-4b68756d694368697472614e6f6e50726f644465764b65793230323641455321}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-1500}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-10}
+      OUTBOX_WORKER_CONCURRENCY: ${OUTBOX_WORKER_CONCURRENCY:-4}
+      OUTBOX_JITTER_MS: ${OUTBOX_JITTER_MS:-250}
+      RATE_LIMIT_MAX_REQUESTS: ${RATE_LIMIT_MAX_REQUESTS:-240}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+      LOG_REQUESTS: ${LOG_REQUESTS:-true}
+      FABRIC_GATEWAY_ENABLED: ${FABRIC_GATEWAY_ENABLED:-false}
+      FABRIC_PEER_ENDPOINT: ${FABRIC_PEER_ENDPOINT:-localhost:7051}
+      FABRIC_CHANNEL_NAME: ${FABRIC_CHANNEL_NAME:-bhumichannel}
+      FABRIC_CHAINCODE_NAME: ${FABRIC_CHAINCODE_NAME:-landregistrycc}
+      FABRIC_MSP_ID: ${FABRIC_MSP_ID:-RegistrarOrgMSP}
+      FABRIC_TLS_CERT_PATH: ${FABRIC_TLS_CERT_PATH:-}
+
+volumes:
+  pgdata:
+  ipfs_data:

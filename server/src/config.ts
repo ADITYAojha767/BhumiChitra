@@ -1,0 +1,162 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { parseAes256KeyHex } from './crypto/realCrypto.js';
+
+/**
+ * NON-PRODUCTION / LOCAL-DEV FALLBACK KEY ONLY.
+ * Override with EVIDENCE_ENCRYPTION_KEY_HEX (64 hex chars) in staging/production.
+ */
+export const NON_PROD_LOCAL_DEV_EVIDENCE_KEY_HEX =
+  '4b68756d694368697472614e6f6e50726f644465764b65793230323641455321';
+
+export interface ServerConfig {
+  readonly port: number;
+  readonly host: string;
+  readonly databaseUrl: string | null;
+  readonly pgliteDataDir: string;
+  readonly outboxPollIntervalMs: number;
+  readonly outboxBatchSize: number;
+  readonly outboxWorkerConcurrency: number;
+  readonly outboxJitterMs: number;
+  readonly rateLimitMaxRequests: number;
+  readonly rateLimitWindowMs: number;
+  readonly serveStaticDir: string | null;
+  readonly logRequests: boolean;
+  readonly evidenceEncryptionKeyHex: string;
+  readonly evidenceEncryptionKeySource: 'env' | 'non_prod_local_dev_fallback';
+  readonly adapterTimeoutMs: number;
+  readonly ledgerMode: 'local_postgres' | 'fabric_gateway';
+  readonly fabricGateway: {
+    readonly enabled: boolean;
+    readonly peerEndpoint: string;
+    readonly channelName: string;
+    readonly chaincodeName: string;
+    readonly mspId: string;
+    readonly tlsCertPath: string | null;
+  };
+  readonly evidenceMode: 'local_cas' | 'ipfs_http';
+  readonly ipfsApiUrl: string | null;
+}
+
+function parsePositiveInt(
+  raw: string | undefined,
+  fallback: number,
+  name: string,
+  allowZero = false
+): number {
+  const trimmed = raw?.trim();
+  if (trimmed === undefined || trimmed === '') {
+    return fallback;
+  }
+  const val = Number(trimmed);
+  if (!Number.isInteger(val) || (allowZero ? val < 0 : val <= 0)) {
+    throw new Error(`Invalid ${name}: ${raw}`);
+  }
+  return val;
+}
+
+export function loadServerConfig(
+  env: NodeJS.ProcessEnv = process.env
+): ServerConfig {
+  const isVitest = Boolean(env.VITEST || env.NODE_ENV === 'test');
+  const fabricEnabled = env.FABRIC_GATEWAY_ENABLED === 'true';
+  const ipfsApiUrl = env.IPFS_API_URL?.trim() || null;
+  const envKeyHex = env.EVIDENCE_ENCRYPTION_KEY_HEX?.trim() || null;
+
+  const evidenceEncryptionKeyHex =
+    envKeyHex ?? NON_PROD_LOCAL_DEV_EVIDENCE_KEY_HEX;
+  parseAes256KeyHex(evidenceEncryptionKeyHex);
+
+  const adapterTimeoutMs = parsePositiveInt(
+    env.ADAPTER_TIMEOUT_MS,
+    5_000,
+    'ADAPTER_TIMEOUT_MS'
+  );
+
+  const pgliteDataDir =
+    env.PGLITE_DATA_DIR?.trim() ||
+    (isVitest ? 'memory://' : '.data/bhumi-chitra-pg');
+
+  if (!env.DATABASE_URL?.trim() && pgliteDataDir !== 'memory://') {
+    mkdirSync(dirname(resolve(pgliteDataDir)), { recursive: true });
+  }
+
+  const outboxPollIntervalMs = parsePositiveInt(
+    env.OUTBOX_POLL_INTERVAL_MS,
+    isVitest ? 0 : 1_500,
+    'OUTBOX_POLL_INTERVAL_MS',
+    true
+  );
+
+  const outboxBatchSize = parsePositiveInt(
+    env.OUTBOX_BATCH_SIZE,
+    10,
+    'OUTBOX_BATCH_SIZE'
+  );
+
+  const outboxWorkerConcurrency = parsePositiveInt(
+    env.OUTBOX_WORKER_CONCURRENCY,
+    4,
+    'OUTBOX_WORKER_CONCURRENCY'
+  );
+
+  const outboxJitterMs = parsePositiveInt(
+    env.OUTBOX_JITTER_MS,
+    isVitest ? 0 : 250,
+    'OUTBOX_JITTER_MS',
+    true
+  );
+
+  const rateLimitMaxRequests = parsePositiveInt(
+    env.RATE_LIMIT_MAX_REQUESTS,
+    240,
+    'RATE_LIMIT_MAX_REQUESTS'
+  );
+
+  const rateLimitWindowMs = parsePositiveInt(
+    env.RATE_LIMIT_WINDOW_MS,
+    60_000,
+    'RATE_LIMIT_WINDOW_MS'
+  );
+
+  const rawStaticDir = env.SERVE_STATIC_DIR?.trim();
+  let serveStaticDir: string | null = null;
+  if (rawStaticDir === 'none' || rawStaticDir === 'false') {
+    serveStaticDir = null;
+  } else if (rawStaticDir) {
+    serveStaticDir = resolve(rawStaticDir);
+  } else if (!isVitest && existsSync(resolve(process.cwd(), 'dist/index.html'))) {
+    serveStaticDir = resolve(process.cwd(), 'dist');
+  }
+
+  return {
+    port: Number(env.PORT || 3001),
+    host: env.HOST || '127.0.0.1',
+    databaseUrl: env.DATABASE_URL?.trim() || null,
+    pgliteDataDir,
+    outboxPollIntervalMs,
+    outboxBatchSize,
+    outboxWorkerConcurrency,
+    outboxJitterMs,
+    rateLimitMaxRequests,
+    rateLimitWindowMs,
+    serveStaticDir,
+    logRequests: env.LOG_REQUESTS === 'true',
+    evidenceEncryptionKeyHex,
+    evidenceEncryptionKeySource: envKeyHex
+      ? 'env'
+      : 'non_prod_local_dev_fallback',
+    adapterTimeoutMs,
+    ledgerMode: fabricEnabled ? 'fabric_gateway' : 'local_postgres',
+    fabricGateway: {
+      enabled: fabricEnabled,
+      peerEndpoint: env.FABRIC_PEER_ENDPOINT?.trim() || 'localhost:7051',
+      channelName: env.FABRIC_CHANNEL_NAME?.trim() || 'bhumichannel',
+      chaincodeName: env.FABRIC_CHAINCODE_NAME?.trim() || 'landregistrycc',
+      mspId: env.FABRIC_MSP_ID?.trim() || 'RegistrarOrgMSP',
+      tlsCertPath: env.FABRIC_TLS_CERT_PATH?.trim() || null
+    },
+    evidenceMode: ipfsApiUrl ? 'ipfs_http' : 'local_cas',
+    ipfsApiUrl
+  };
+}
