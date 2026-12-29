@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  LocalContentAddressedStore,
   IpfsHttpEvidenceAdapter,
+  LocalContentAddressedStore,
   type EvidenceStorageAdapter
 } from '../adapters/evidenceStorageAdapter.js';
 import { anchorCommittedBlocksToLayer5 } from '../anchoring/merkleAnchorService.js';
@@ -77,7 +77,6 @@ interface DemoParcelSpec {
       | 'INSPECTION_DAMAGE_CLAIM';
     readonly claimStage: 'PRESENTED' | 'PROCESSING' | 'HANDLED' | 'CANCELED';
     readonly status: 'OPEN' | 'UNDER_REVIEW' | 'RESOLVED' | 'VOIDED';
-    readonly detail: string;
   };
   readonly agreement?: {
     readonly agreementId: string;
@@ -87,205 +86,183 @@ interface DemoParcelSpec {
   readonly commitTransferBlock?: boolean;
 }
 
-const DEMO_PARCEL_SPECS: readonly DemoParcelSpec[] = [
-  {
-    parcelId: 'PARCEL-KA-303',
-    version: 1,
-    lockState: 'UNLOCKED',
-    lifecycleState: 'on_sale',
-    contractId: 'contract-demo-ka-303',
-    encumbranceCount: 0,
-    collateralLocked: false,
-    lienHolderDid: null,
-    courtOrderRef: null,
-    coordinates: [
-      [77.6052, 12.9718],
-      [77.6061, 12.9718],
-      [77.6061, 12.9726],
-      [77.6052, 12.9726]
-    ],
-    parcelAreaSqm: 1640,
-    zoningClass: 'COMMERCIAL_C2',
-    ownershipClaim: 'FREEHOLD_CLEAR_TITLE',
-    syntheticOwnerLabel: 'Synthetic Holder Demo-303',
-    syntheticRegId: 'SYN-REG-KA-303',
-    syntheticTaxId: 'TIN-SYN-303',
-    assessedValuationInr: 18900000,
-    deedTitleText: 'Synthetic Freehold Commercial Plot Survey & Deed PARCEL-KA-303',
-    attachmentKind: 'DEED_ATTACHMENT'
-  },
-  {
-    parcelId: 'PARCEL-KA-404',
-    version: 1,
-    lockState: 'STEP_UP_REQUIRED',
-    lifecycleState: 'contested_hold',
-    contractId: 'contract-demo-ka-404',
-    encumbranceCount: 1,
-    collateralLocked: true,
-    lienHolderDid: 'did:bhumi:lender-bank-01',
-    courtOrderRef: null,
-    coordinates: [
-      [77.5892, 12.9756],
-      [77.5902, 12.9756],
-      [77.5902, 12.9764],
-      [77.5892, 12.9764]
-    ],
-    parcelAreaSqm: 2150,
-    zoningClass: 'MIXED_M1',
-    ownershipClaim: 'MORTGAGED_TITLE',
-    syntheticOwnerLabel: 'Synthetic Holder Demo-404',
-    syntheticRegId: 'SYN-REG-KA-404',
-    syntheticTaxId: 'TIN-SYN-404',
-    assessedValuationInr: 24500000,
-    deedTitleText: 'Synthetic Contested & Collateral-Locked Plot Survey PARCEL-KA-404',
-    attachmentKind: 'DISASTER_INSPECTION',
-    claim: {
-      claimId: 'claim-demo-404-presented',
-      claimType: 'BOUNDARY_DISPUTE',
-      claimStage: 'PRESENTED',
-      status: 'OPEN',
-      detail: 'Synthetic boundary setback objection presented for verification'
+const BENGALURU_ZONES = [
+  'Koramangala',
+  'Indiranagar',
+  'Jayanagar',
+  'Malleswaram',
+  'Whitefield',
+  'HSR Layout',
+  'Sadashivanagar',
+  'Rajajinagar',
+  'Yelahanka',
+  'Electronic City'
+] as const;
+
+const SYNTHETIC_DEMO_NAMES = [
+  'Aarav Nair',
+  'Divya Shetty',
+  'Rohan Kulkarni',
+  'Kavya Deshmukh',
+  'Siddharth Iyengar',
+  'Neha Gowda',
+  'Pranav Joshi',
+  'Meera Krishnan',
+  'Karthik Bhat',
+  'Sneha Pai',
+  'Arjun Menon',
+  'Priya Kamath',
+  'Varun Alva',
+  'Deepika Murthy',
+  'Nikhil Prabhu',
+  'Shreya Shenoy',
+  'Aditi Rao',
+  'Vikramaditya Vernekar',
+  'Harish Gowda',
+  'Tanvi Acharya'
+] as const;
+
+const ZONING_CLASSES = [
+  'RESIDENTIAL_R1',
+  'RESIDENTIAL_R2',
+  'COMMERCIAL_C1',
+  'COMMERCIAL_C2',
+  'MIXED_M1',
+  'TECH_ZONE_T1'
+] as const;
+
+/**
+ * Deterministically builds 99 synthetic Bengaluru parcels (`PARCEL-KA-102`..`PARCEL-KA-200`)
+ * pairing with genesis `PARCEL-KA-101` so `PARCEL-KA-101`..`PARCEL-KA-200` (100 parcels) exist.
+ */
+function buildBengaluruDemoSpecs(): readonly DemoParcelSpec[] {
+  const specs: DemoParcelSpec[] = [];
+
+  for (let idx = 1; idx < 100; idx++) {
+    const num = 101 + idx; // 102..200
+    const parcelId = `PARCEL-KA-${num}`;
+    const row = Math.floor(idx / 10);
+    const col = idx % 10;
+    const baseLon = Number((77.575 + col * 0.0042).toFixed(5));
+    const baseLat = Number((12.952 + row * 0.0036).toFixed(5));
+    const coordinates: [number, number][] = [
+      [baseLon, baseLat],
+      [Number((baseLon + 0.0012).toFixed(5)), baseLat],
+      [Number((baseLon + 0.0012).toFixed(5)), Number((baseLat + 0.001).toFixed(5))],
+      [baseLon, Number((baseLat + 0.001).toFixed(5))]
+    ];
+
+    const zone = BENGALURU_ZONES[idx % BENGALURU_ZONES.length]!;
+    const syntheticOwnerLabel =
+      SYNTHETIC_DEMO_NAMES[idx % SYNTHETIC_DEMO_NAMES.length]!;
+    const zoningClass = ZONING_CLASSES[idx % ZONING_CLASSES.length]!;
+    const parcelAreaSqm = 850 + ((idx * 137) % 1800);
+    const assessedValuationInr = 9_500_000 + ((idx * 1_450_000) % 24_000_000);
+
+    const isCourtVoided = num % 15 === 0;
+    const isContestedHold = !isCourtVoided && num % 10 === 0;
+    const isTransferred = !isCourtVoided && !isContestedHold && num % 6 === 0;
+    const isPendingApproval =
+      !isCourtVoided && !isContestedHold && !isTransferred && num % 9 === 0;
+    const hasCollateralLock = isContestedHold || (!isCourtVoided && !isTransferred && num % 11 === 0);
+
+    const lifecycleState: DemoParcelSpec['lifecycleState'] = isCourtVoided
+      ? 'voided_reversal'
+      : isContestedHold
+        ? 'contested_hold'
+        : isTransferred
+          ? 'transferred'
+          : isPendingApproval
+            ? 'pending_approval'
+            : 'on_sale';
+
+    const lockState: DemoParcelSpec['lockState'] = isContestedHold
+      ? 'STEP_UP_REQUIRED'
+      : 'UNLOCKED';
+
+    let claim: DemoParcelSpec['claim'];
+    if (isCourtVoided) {
+      claim = {
+        claimId: `claim-demo-${num}-handled`,
+        claimType: 'TITLE_CONTEST',
+        claimStage: 'HANDLED',
+        status: 'RESOLVED'
+      };
+    } else if (isContestedHold) {
+      claim = {
+        claimId: `claim-demo-${num}-presented`,
+        claimType: 'BOUNDARY_DISPUTE',
+        claimStage: 'PRESENTED',
+        status: 'OPEN'
+      };
+    } else if (isTransferred && num % 18 === 0) {
+      claim = {
+        claimId: `claim-demo-${num}-processing`,
+        claimType: 'LIEN_CLAIM',
+        claimStage: 'PROCESSING',
+        status: 'UNDER_REVIEW'
+      };
     }
-  },
-  {
-    parcelId: 'PARCEL-KA-505',
-    version: 2,
-    lockState: 'UNLOCKED',
-    lifecycleState: 'transferred',
-    contractId: 'contract-demo-ka-505',
-    encumbranceCount: 0,
-    collateralLocked: false,
-    lienHolderDid: null,
-    courtOrderRef: null,
-    coordinates: [
-      [77.5924, 12.9672],
-      [77.5933, 12.9672],
-      [77.5933, 12.968],
-      [77.5924, 12.968]
-    ],
-    parcelAreaSqm: 1420,
-    zoningClass: 'RESIDENTIAL_R2',
-    ownershipClaim: 'FREEHOLD_CLEAR_TITLE',
-    syntheticOwnerLabel: 'Synthetic Transferee Demo-505',
-    syntheticRegId: 'SYN-REG-KA-505',
-    syntheticTaxId: 'TIN-SYN-505',
-    assessedValuationInr: 16200000,
-    deedTitleText: 'Synthetic Co-Signed & Settled Transfer Plot PARCEL-KA-505',
-    attachmentKind: 'SURVEY_PLOT',
-    agreement: {
-      agreementId: 'agr-demo-ka-505',
-      terms: {
-        considerationInr: 16200000,
-        surveyVerified: true,
-        escrowChannel: 'bhumi-escrow-demo'
-      },
-      ratifyBoth: true
-    },
-    claim: {
-      claimId: 'claim-demo-505-processing',
-      claimType: 'LIEN_CLAIM',
-      claimStage: 'PROCESSING',
-      status: 'UNDER_REVIEW',
-      detail: 'Synthetic historical lien clearance verification under review'
-    },
-    commitTransferBlock: true
-  },
-  {
-    parcelId: 'PARCEL-KA-606',
-    version: 1,
-    lockState: 'UNLOCKED',
-    lifecycleState: 'voided_reversal',
-    contractId: 'contract-demo-ka-606',
-    encumbranceCount: 0,
-    collateralLocked: false,
-    lienHolderDid: null,
-    courtOrderRef: 'SYN-COURT-ORDER-2026-606',
-    coordinates: [
-      [77.6085, 12.9772],
-      [77.6094, 12.9772],
-      [77.6094, 12.978],
-      [77.6085, 12.978]
-    ],
-    parcelAreaSqm: 1180,
-    zoningClass: 'RESIDENTIAL_R1',
-    ownershipClaim: 'FREEHOLD_CLEAR_TITLE',
-    syntheticOwnerLabel: 'Synthetic Reversal Record Demo-606',
-    syntheticRegId: 'SYN-REG-KA-606',
-    syntheticTaxId: 'TIN-SYN-606',
-    assessedValuationInr: 12100000,
-    deedTitleText: 'Synthetic Statutory Court-Order Reversal Plot PARCEL-KA-606',
-    attachmentKind: 'DEED_ATTACHMENT',
-    claim: {
-      claimId: 'claim-demo-606-handled',
-      claimType: 'TITLE_CONTEST',
-      claimStage: 'HANDLED',
-      status: 'RESOLVED',
-      detail: 'Synthetic title contest resolved via append-only statutory reversal'
+
+    let agreement: DemoParcelSpec['agreement'];
+    if (isTransferred) {
+      agreement = {
+        agreementId: `agr-demo-ka-${num}`,
+        terms: {
+          parcelId,
+          zone,
+          considerationInr: assessedValuationInr,
+          escrowChannel: 'bhumi-escrow-demo'
+        },
+        ratifyBoth: true
+      };
+    } else if (isPendingApproval) {
+      agreement = {
+        agreementId: `agr-demo-ka-${num}`,
+        terms: {
+          parcelId,
+          zone,
+          considerationInr: assessedValuationInr,
+          awaitingCounterpartyCoSign: true
+        },
+        ratifyBoth: false
+      };
     }
-  },
-  {
-    parcelId: 'PARCEL-KA-707',
-    version: 1,
-    lockState: 'UNLOCKED',
-    lifecycleState: 'pending_approval',
-    contractId: 'contract-demo-ka-707',
-    encumbranceCount: 0,
-    collateralLocked: false,
-    lienHolderDid: null,
-    courtOrderRef: null,
-    coordinates: [
-      [77.5978, 12.9822],
-      [77.5987, 12.9822],
-      [77.5987, 12.983],
-      [77.5978, 12.983]
-    ],
-    parcelAreaSqm: 1890,
-    zoningClass: 'TECH_ZONE_T1',
-    ownershipClaim: 'FREEHOLD_CLEAR_TITLE',
-    syntheticOwnerLabel: 'Synthetic Co-Sign Pending Demo-707',
-    syntheticRegId: 'SYN-REG-KA-707',
-    syntheticTaxId: 'TIN-SYN-707',
-    assessedValuationInr: 21400000,
-    deedTitleText: 'Synthetic Pending Dual-Party Co-Sign Plot PARCEL-KA-707',
-    attachmentKind: 'SURVEY_PLOT',
-    agreement: {
-      agreementId: 'agr-demo-ka-707',
-      terms: {
-        considerationInr: 21400000,
-        surveyVerified: true,
-        awaitingCounterpartyCoSign: true
-      },
-      ratifyBoth: false
-    }
-  },
-  {
-    parcelId: 'PARCEL-KA-808',
-    version: 2,
-    lockState: 'UNLOCKED',
-    lifecycleState: 'transferred',
-    contractId: 'contract-demo-ka-808',
-    encumbranceCount: 0,
-    collateralLocked: false,
-    lienHolderDid: null,
-    courtOrderRef: null,
-    coordinates: [
-      [77.6032, 12.9668],
-      [77.6041, 12.9668],
-      [77.6041, 12.9676],
-      [77.6032, 12.9676]
-    ],
-    parcelAreaSqm: 2480,
-    zoningClass: 'GREEN_BELT_G1',
-    ownershipClaim: 'FREEHOLD_CLEAR_TITLE',
-    syntheticOwnerLabel: 'Synthetic Anchored Deed Demo-808',
-    syntheticRegId: 'SYN-REG-KA-808',
-    syntheticTaxId: 'TIN-SYN-808',
-    assessedValuationInr: 27900000,
-    deedTitleText: 'Synthetic Layer-5 Anchored Transfer Plot PARCEL-KA-808',
-    attachmentKind: 'DEED_ATTACHMENT',
-    commitTransferBlock: true
+
+    specs.push({
+      parcelId,
+      version: isTransferred ? 2 : 1,
+      lockState,
+      lifecycleState,
+      contractId: `contract-demo-ka-${num}`,
+      encumbranceCount: hasCollateralLock ? 1 : 0,
+      collateralLocked: hasCollateralLock,
+      lienHolderDid: hasCollateralLock ? 'did:bhumi:lender-bank-01' : null,
+      courtOrderRef: isCourtVoided ? `SYN-COURT-ORDER-2026-${num}` : null,
+      coordinates,
+      parcelAreaSqm,
+      zoningClass,
+      ownershipClaim: hasCollateralLock ? 'MORTGAGED_TITLE' : 'FREEHOLD_CLEAR_TITLE',
+      syntheticOwnerLabel,
+      syntheticRegId: `SYN-REG-KA-${num}`,
+      syntheticTaxId: `TIN-SYN-${num}`,
+      assessedValuationInr,
+      deedTitleText: `Synthetic Bengaluru Demo Plot · ${zone} · ${parcelId}`,
+      attachmentKind: isContestedHold
+        ? 'DISASTER_INSPECTION'
+        : isTransferred || isCourtVoided
+          ? 'DEED_ATTACHMENT'
+          : 'SURVEY_PLOT',
+      claim,
+      agreement,
+      commitTransferBlock: isTransferred
+    });
   }
-];
+
+  return specs;
+}
+
+const DEMO_PARCEL_SPECS: readonly DemoParcelSpec[] = buildBengaluruDemoSpecs();
 
 function buildDeedCommitment(
   attrs: ServerDeedAttributes,
@@ -310,9 +287,43 @@ function buildDeedCommitment(
   return { attrCommitments, attributeRoot, commitmentHex };
 }
 
+async function fetchDemoTotals(
+  pool: DatabasePool,
+  seededParcels: readonly string[],
+  skippedParcels: readonly string[],
+  seededAtMs: number
+): Promise<SeedDemoDataResult> {
+  const [pRes, dRes, bRes, oRes, cRes, aRes, eRes, mRes, evRes] = await Promise.all([
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM parcels'),
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM deeds'),
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM fabric_blocks'),
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM outbox_events'),
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM dispute_claims'),
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM parcel_agreements'),
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM offchain_evidence'),
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM merkle_anchors'),
+    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM audit_events')
+  ]);
+
+  return {
+    seededParcels,
+    skippedParcels,
+    totalParcels: Number(pRes.rows[0]?.c ?? 0),
+    totalDeeds: Number(dRes.rows[0]?.c ?? 0),
+    totalBlocks: Number(bRes.rows[0]?.c ?? 0),
+    totalOutboxEvents: Number(oRes.rows[0]?.c ?? 0),
+    totalDisputeClaims: Number(cRes.rows[0]?.c ?? 0),
+    totalAgreements: Number(aRes.rows[0]?.c ?? 0),
+    totalEvidence: Number(eRes.rows[0]?.c ?? 0),
+    totalAnchors: Number(mRes.rows[0]?.c ?? 0),
+    totalAuditEvents: Number(evRes.rows[0]?.c ?? 0),
+    seededAtMs
+  };
+}
+
 /**
- * Idempotent synthetic demo seeder for Bhumi Chitra.
- * Safe to invoke multiple times without duplicating parcels, deeds, outbox rows, blocks, or claims.
+ * Idempotent synthetic demo seeder for Bhumi Chitra (`PARCEL-KA-101`..`PARCEL-KA-200`).
+ * Safe to invoke repeatedly without duplicating parcels, deeds, outbox rows, blocks, or claims.
  * Contains strictly synthetic non-PII demonstration data.
  */
 export async function seedDemoData(
@@ -321,28 +332,52 @@ export async function seedDemoData(
   seedCtx: SeededBackendContext,
   opts?: { readonly nowMs?: number }
 ): Promise<SeedDemoDataResult> {
-  const keyBoundsRes = await pool.query<{ max_valid: string | number | null }>(
-    'SELECT COALESCE(MAX(valid_from_ms), 0) AS max_valid FROM custody_keys'
-  );
+  const [keyBoundsRes, existingRows] = await Promise.all([
+    pool.query<{ max_valid: string | number | null }>(
+      'SELECT COALESCE(MAX(valid_from_ms), 0) AS max_valid FROM custody_keys'
+    ),
+    pool.query<{ parcel_id: string }>('SELECT parcel_id FROM parcels')
+  ]);
+
   const minValidMs = Number(keyBoundsRes.rows[0]?.max_valid ?? 0);
   const nowMs = Math.max(opts?.nowMs ?? Date.now(), minValidMs);
+  const existingIds = new Set(existingRows.rows.map((r) => String(r.parcel_id)));
 
   const seededParcels: string[] = [];
   const skippedParcels: string[] = [];
-  let newBlocksInserted = false;
+  const missingSpecs: DemoParcelSpec[] = [];
 
-  for (let i = 0; i < DEMO_PARCEL_SPECS.length; i++) {
-    const spec = DEMO_PARCEL_SPECS[i]!;
-    const existsRes = await pool.query<{ parcel_id: string }>(
-      'SELECT parcel_id FROM parcels WHERE parcel_id = $1',
-      [spec.parcelId]
-    );
-    if (existsRes.rows[0]) {
+  for (const spec of DEMO_PARCEL_SPECS) {
+    if (existingIds.has(spec.parcelId)) {
       skippedParcels.push(spec.parcelId);
-      continue;
+    } else {
+      missingSpecs.push(spec);
     }
+  }
 
-    const stamp = nowMs + i * 25;
+  if (missingSpecs.length === 0) {
+    return fetchDemoTotals(pool, seededParcels, skippedParcels, nowMs);
+  }
+
+  // Encrypt and store missing off-chain evidence envelopes before database batch transaction
+  const prepared: Array<{
+    readonly spec: DemoParcelSpec;
+    readonly stamp: number;
+    readonly ev: Awaited<ReturnType<EvidenceStorageAdapter['putEvidence']>>;
+    readonly attrs: ServerDeedAttributes;
+    readonly saltV1: string;
+    readonly secretHashV1: string;
+    readonly commV1: ReturnType<typeof buildDeedCommitment>;
+    readonly deedV1Id: string;
+    readonly saltV2: string;
+    readonly secretHashV2: string;
+    readonly commV2: ReturnType<typeof buildDeedCommitment> | null;
+    readonly deedV2Id: string;
+  }> = [];
+
+  for (let i = 0; i < missingSpecs.length; i++) {
+    const spec = missingSpecs[i]!;
+    const stamp = nowMs + i * 10;
     const ev = await evidenceStore.putEvidence({
       parcelId: spec.parcelId,
       surveyBoundaryGeoJson: {
@@ -385,10 +420,41 @@ export async function seedDemoData(
       : null;
     const deedV2Id = `deed-demo-${spec.parcelId.toLowerCase()}-v2`;
 
-    const activeCommitmentHex = commV2 ? commV2.commitmentHex : commV1.commitmentHex;
-    const activeDeedId = commV2 ? deedV2Id : deedV1Id;
+    prepared.push({
+      spec,
+      stamp,
+      ev,
+      attrs,
+      saltV1,
+      secretHashV1,
+      commV1,
+      deedV1Id,
+      saltV2,
+      secretHashV2,
+      commV2,
+      deedV2Id
+    });
+  }
 
-    await pool.withTransaction(async (client) => {
+  let newBlocksInserted = false;
+
+  await pool.withTransaction(async (client) => {
+    const topBlkRes = await client.query<{
+      block_number: number;
+      block_hash: string;
+    }>(
+      'SELECT block_number, block_hash FROM fabric_blocks ORDER BY block_number DESC LIMIT 1'
+    );
+    let nextBlockNum = Number(topBlkRes.rows[0]?.block_number ?? 0) + 1;
+    let prevBlockHash =
+      topBlkRes.rows[0]?.block_hash ??
+      '0000000000000000000000000000000000000000000000000000000000000000';
+
+    for (const item of prepared) {
+      const { spec, stamp, ev, attrs, commV1, commV2 } = item;
+      const activeCommitmentHex = commV2 ? commV2.commitmentHex : commV1.commitmentHex;
+      const activeDeedId = commV2 ? item.deedV2Id : item.deedV1Id;
+
       await client.query(
         `INSERT INTO parcels
           (parcel_id, version, owner_commitment, current_deed_id, survey_cid, payload_sha256,
@@ -421,17 +487,17 @@ export async function seedDemoData(
          VALUES ($1, $2, $3, $4, $5, $6, 1, $7::jsonb, $8::jsonb, $9, $10, $11, $12)
          ON CONFLICT (deed_id) DO NOTHING`,
         [
-          deedV1Id,
+          item.deedV1Id,
           spec.parcelId,
           commV1.commitmentHex,
-          secretHashV1,
+          item.secretHashV1,
           commV1.attributeRoot,
-          saltV1,
+          item.saltV1,
           JSON.stringify(commV1.attrCommitments),
           JSON.stringify(attrs),
           ev.evidenceCid,
           ev.sha256,
-          isTransferredV2 ? 'TRANSFERRED' : 'ACTIVE',
+          commV2 ? 'TRANSFERRED' : 'ACTIVE',
           stamp
         ]
       );
@@ -444,34 +510,23 @@ export async function seedDemoData(
            VALUES ($1, $2, $3, $4, $5, $6, 2, $7::jsonb, $8::jsonb, $9, $10, 'ACTIVE', $11)
            ON CONFLICT (deed_id) DO NOTHING`,
           [
-            deedV2Id,
+            item.deedV2Id,
             spec.parcelId,
             commV2.commitmentHex,
-            secretHashV2,
+            item.secretHashV2,
             commV2.attributeRoot,
-            saltV2,
+            item.saltV2,
             JSON.stringify(commV2.attrCommitments),
             JSON.stringify(attrs),
             ev.evidenceCid,
             ev.sha256,
-            stamp + 5
+            stamp + 2
           ]
         );
 
         const outboxId = `outbox-demo-${spec.parcelId.toLowerCase()}-v2`;
         const idemKey = `idem-demo-${spec.parcelId.toLowerCase()}-v2`;
         const nullifierHex = sha256Hex(`NULLIFIER:${outboxId}:${spec.parcelId}`);
-
-        const topBlkRes = await client.query<{
-          block_number: number;
-          block_hash: string;
-        }>(
-          'SELECT block_number, block_hash FROM fabric_blocks ORDER BY block_number DESC LIMIT 1'
-        );
-        const nextBlockNum = Number(topBlkRes.rows[0]?.block_number ?? 0) + 1;
-        const prevBlockHash =
-          topBlkRes.rows[0]?.block_hash ??
-          '0000000000000000000000000000000000000000000000000000000000000000';
 
         const endorsements = seedCtx.endorsers.map((end) => {
           const payload = {
@@ -491,7 +546,7 @@ export async function seedDemoData(
               payload,
               end.privateKeyPem ?? seedCtx.keys.registrarEndorser.privateKeyPem
             ),
-            endorsedAtMs: stamp + 5
+            endorsedAtMs: stamp + 2
           };
         });
 
@@ -501,7 +556,7 @@ export async function seedDemoData(
           outboxId,
           parcelId: spec.parcelId,
           signingKeyId: seedCtx.actorKeyId,
-          committedAtMs: stamp + 5,
+          committedAtMs: stamp + 2,
           readSet: [{ parcelId: spec.parcelId, version: 1 }],
           writeSet: {
             parcelId: spec.parcelId,
@@ -518,23 +573,22 @@ export async function seedDemoData(
           blockNumber: nextBlockNum,
           previousBlockHash: prevBlockHash,
           dataHash,
-          committedAtMs: stamp + 5
+          committedAtMs: stamp + 2
         });
 
         await client.query(
           `INSERT INTO fabric_blocks
             (block_number, previous_block_hash, block_hash, data_hash, transactions, committed_at_ms)
            VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
-          [nextBlockNum, prevBlockHash, blockHash, dataHash, JSON.stringify([txEntry]), stamp + 5]
+          [nextBlockNum, prevBlockHash, blockHash, dataHash, JSON.stringify([txEntry]), stamp + 2]
         );
-        newBlocksInserted = true;
 
         await client.query(
           `INSERT INTO spent_nullifiers
             (nullifier_hex, parcel_id, deed_id, commitment_hex, presentation_id, spent_at_ms)
            VALUES ($1, $2, $3, $4, $5, $6)
            ON CONFLICT (nullifier_hex) DO NOTHING`,
-          [nullifierHex, spec.parcelId, deedV2Id, commV2.commitmentHex, `pres-${outboxId}`, stamp + 5]
+          [nullifierHex, spec.parcelId, item.deedV2Id, commV2.commitmentHex, `pres-${outboxId}`, stamp + 2]
         );
 
         await client.query(
@@ -549,7 +603,7 @@ export async function seedDemoData(
             outboxId,
             idemKey,
             spec.parcelId,
-            deedV2Id,
+            item.deedV2Id,
             ev.sha256,
             ev.evidenceCid,
             seedCtx.actorId,
@@ -562,10 +616,14 @@ export async function seedDemoData(
             txId,
             nextBlockNum,
             txId,
-            stamp + 5,
-            stamp + 5
+            stamp + 2,
+            stamp + 2
           ]
         );
+
+        prevBlockHash = blockHash;
+        nextBlockNum += 1;
+        newBlocksInserted = true;
       }
 
       if (spec.agreement) {
@@ -599,7 +657,7 @@ export async function seedDemoData(
             seedCtx.citizenKeyId,
             sigB,
             agStatus,
-            stamp + 6
+            stamp + 3
           ]
         );
       }
@@ -612,7 +670,7 @@ export async function seedDemoData(
           claimType: spec.claim.claimType,
           evidenceCid: ev.evidenceCid,
           evidenceDigest: ev.sha256,
-          signedTimestampMs: stamp + 7,
+          signedTimestampMs: stamp + 4,
           actorId: seedCtx.actorId
         };
         const claimSig = signEd25519(claimSignable, seedCtx.keys.clerk.privateKeyPem);
@@ -634,62 +692,35 @@ export async function seedDemoData(
             claimSig,
             spec.claim.status,
             spec.claim.claimStage,
-            stamp + 7
+            stamp + 4
           ]
         );
       }
 
-      await appendAuditEvent(client, {
-        logicalTick: stamp + 8,
-        layer: 'L3_FABRIC_SMR',
-        eventType: 'DEMO_PARCEL_SEEDED',
-        actorId: seedCtx.actorId,
-        parcelId: spec.parcelId,
-        payload: {
-          parcelId: spec.parcelId,
-          lifecycleState: spec.lifecycleState,
-          collateralLocked: spec.collateralLocked,
-          courtOrderRef: spec.courtOrderRef,
-          claimStage: spec.claim?.claimStage ?? null
-        },
-        nowMs: stamp + 8
-      });
+      seededParcels.push(spec.parcelId);
+    }
+
+    await appendAuditEvent(client, {
+      logicalTick: nowMs + prepared.length * 10 + 5,
+      layer: 'L3_FABRIC_SMR',
+      eventType: 'DEMO_DATASET_SEEDED',
+      actorId: seedCtx.actorId,
+      parcelId: seededParcels[0] ?? seedCtx.parcelId,
+      payload: {
+        seededCount: seededParcels.length,
+        firstParcel: seededParcels[0] ?? null,
+        lastParcel: seededParcels[seededParcels.length - 1] ?? null,
+        syntheticDataset: 'BENGALURU_100_PLOTS_V1'
+      },
+      nowMs: nowMs + prepared.length * 10 + 5
     });
+  });
 
-    seededParcels.push(spec.parcelId);
-  }
-
-  // Anchor unanchored committed blocks into Layer 5 when new demo blocks were seeded
   if (newBlocksInserted) {
-    await anchorCommittedBlocksToLayer5(pool, nowMs + DEMO_PARCEL_SPECS.length * 25 + 50);
+    await anchorCommittedBlocksToLayer5(pool, nowMs + prepared.length * 10 + 25);
   }
 
-  const [pRes, dRes, bRes, oRes, cRes, aRes, eRes, mRes, evRes] = await Promise.all([
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM parcels'),
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM deeds'),
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM fabric_blocks'),
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM outbox_events'),
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM dispute_claims'),
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM parcel_agreements'),
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM offchain_evidence'),
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM merkle_anchors'),
-    pool.query<{ c: string | number }>('SELECT COUNT(*)::int AS c FROM audit_events')
-  ]);
-
-  return {
-    seededParcels,
-    skippedParcels,
-    totalParcels: Number(pRes.rows[0]?.c ?? 0),
-    totalDeeds: Number(dRes.rows[0]?.c ?? 0),
-    totalBlocks: Number(bRes.rows[0]?.c ?? 0),
-    totalOutboxEvents: Number(oRes.rows[0]?.c ?? 0),
-    totalDisputeClaims: Number(cRes.rows[0]?.c ?? 0),
-    totalAgreements: Number(aRes.rows[0]?.c ?? 0),
-    totalEvidence: Number(eRes.rows[0]?.c ?? 0),
-    totalAnchors: Number(mRes.rows[0]?.c ?? 0),
-    totalAuditEvents: Number(evRes.rows[0]?.c ?? 0),
-    seededAtMs: nowMs
-  };
+  return fetchDemoTotals(pool, seededParcels, skippedParcels, nowMs);
 }
 
 export async function runSeedDemoCli(

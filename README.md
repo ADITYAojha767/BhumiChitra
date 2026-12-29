@@ -115,7 +115,7 @@ Bhumi Chitra explicitly separates client privacy from permissioned ledger govern
 | `HOST` | `127.0.0.1` | Fastify bind address (`0.0.0.0` in Docker) |
 | `DATABASE_URL` | *(unset)* | PostgreSQL connection string (`pg.Pool`). When unset, runs disk-persisted PGlite |
 | `PGLITE_DATA_DIR` | `.data/bhumi-chitra-pg` | Storage path when running PGlite (`memory://` under Vitest) |
-| `SEED_DEMO_DATA` | `false` | Auto-seed 8 synthetic parcels, co-signed history, claims & Layer 5 anchor on startup (`false` in prod) |
+| `SEED_DEMO_DATA` | `false` | Auto-seed 100 synthetic Bengaluru parcels (`PARCEL-KA-101`..`PARCEL-KA-200`), co-signed history, claims & Layer 5 anchor on startup (`false` in prod) |
 | `EVIDENCE_ENCRYPTION_KEY_HEX` | *(non-prod dev fallback)* | 64-char hex (256-bit) AES-256-GCM key for pre-CID off-chain evidence encryption (required in production) |
 | `OUTBOX_POLL_INTERVAL_MS` | `1500` | Background outbox relay polling interval (`0` disables timer under tests) |
 | `OUTBOX_BATCH_SIZE` | `10` | Max outbox rows drained per poll cycle via `FOR UPDATE SKIP LOCKED` |
