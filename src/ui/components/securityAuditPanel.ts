@@ -2,6 +2,7 @@ import type { ActiveUiRole } from '../../api/backendClient';
 import type {
   AlibiVerificationResult,
   ArchitectureLayerId,
+  BackpressureMetricsSnapshot,
   PdpDecision
 } from '../../domain/types';
 import { hashIdNonce } from '../../crypto/hash';
@@ -93,6 +94,7 @@ export interface SecurityAuditPanelOptions {
   readonly filterState: ForensicFilterState;
   readonly recentPdpDecisions?: readonly PdpDecision[];
   readonly recentAlibis?: readonly AlibiVerificationResult[];
+  readonly backpressureMetrics?: BackpressureMetricsSnapshot;
   readonly liveOps?: {
     readonly onStepUp?: () => Promise<void>;
     readonly onDualRecover?: (parcelId: string) => Promise<void>;
@@ -236,6 +238,96 @@ export function renderSecurityAuditPanel(
       ? events
       : events.filter((e) => e.layer === options.filterState.layerFilter);
 
+  const outboxList = Object.values(state.outboxRecords);
+  const bp: BackpressureMetricsSnapshot = options.backpressureMetrics ?? {
+    outboxDepthTotal: outboxList.filter(
+      (o) =>
+        o.status === 'PENDING' ||
+        o.status === 'DISPATCHING' ||
+        o.status === 'RETRY_BACKOFF'
+    ).length,
+    retryBackoffTotal: outboxList.filter((o) => o.status === 'RETRY_BACKOFF').length,
+    mvccConflictsTotal: outboxList.filter((o) => o.status === 'MVCC_CONFLICT').length,
+    rateLimitRejectionsTotal: 0,
+    pdpThrottledTotal: 0,
+    idempotencyReplaysTotal: 0,
+    idempotencyConflictsTotal: 0
+  };
+  const deadLetterCount = outboxList.filter((o) => o.status === 'DEAD_LETTER').length;
+
+  const disputeClaimList = Object.values(state.disputeClaims);
+  const claimedParcelIds = new Set(disputeClaimList.map((c) => c.parcelId));
+  const monitoredParcels = Object.values(state.fabricWorldState).filter(
+    (p) =>
+      p.lifecycleState === 'contested_hold' ||
+      p.lifecycleState === 'voided_reversal' ||
+      Boolean(p.collateralLocked) ||
+      Boolean(p.courtOrderRef) ||
+      (p.encumbranceCount ?? 0) > 0 ||
+      claimedParcelIds.has(p.parcelId)
+  );
+  const auditorParcelRows = monitoredParcels
+    .map((p) => {
+      const guardLabels: string[] = [];
+      if (p.courtOrderRef) guardLabels.push(`Court Order: ${p.courtOrderRef}`);
+      if (p.collateralLocked) guardLabels.push('Collateral Locked');
+      if ((p.encumbranceCount ?? 0) > 0) guardLabels.push(`${p.encumbranceCount} Lien(s)`);
+      if (p.lienHolderDid) guardLabels.push(p.lienHolderDid);
+      return `<tr>
+        <td class="mono"><strong>${escapeHtml(p.parcelId)}</strong></td>
+        <td>${statusPill(p.lifecycleState ?? 'on_sale', p.lifecycleState === 'voided_reversal' || p.lifecycleState === 'contested_hold' ? 'danger' : 'warn')}</td>
+        <td class="mono">${escapeHtml(guardLabels.join(' · ') || 'Claim Recorded')}</td>
+        <td>${digestChip(p.evidenceCid)}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const claimStageRows = disputeClaimList
+    .slice()
+    .reverse()
+    .map((c) => {
+      const stage = c.claimStage ?? 'PRESENTED';
+      const tone =
+        stage === 'HANDLED'
+          ? 'ok'
+          : stage === 'CANCELED'
+            ? 'danger'
+            : stage === 'PROCESSING'
+              ? 'warn'
+              : 'info';
+      return `<tr>
+        <td class="mono">${escapeHtml(c.claimId)}</td>
+        <td class="mono">${escapeHtml(c.parcelId)}</td>
+        <td class="mono">${escapeHtml(c.claimType)}</td>
+        <td>${statusPill(stage, tone)}</td>
+        <td>${digestChip(c.evidenceDigest)}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const didDigestRows = keys
+    .map(
+      (k) => `<tr>
+        <td class="mono">did:bhumi:${escapeHtml(k.ownerActorId)}</td>
+        <td class="mono">${escapeHtml(k.keyId)}</td>
+        <td class="mono">${escapeHtml(k.mspIdentityType)}</td>
+        <td>${statusPill(k.status, k.status === 'ACTIVE' ? 'ok' : k.status === 'ROTATED' ? 'warn' : 'danger')}</td>
+      </tr>`
+    )
+    .join('');
+
+  const evidenceDigestRows = Object.values(state.offChainEvidence)
+    .slice(0, 10)
+    .map(
+      (ev) => `<tr>
+        <td>${digestChip(ev.evidenceCid)}</td>
+        <td>${digestChip(ev.sha256)}</td>
+        <td class="mono">${ev.pinned !== false ? 'Pinned' : 'Unpinned'} · ${ev.gcProtected !== false ? 'GC-Guarded' : 'Standard'}</td>
+        <td>${ev.tampered ? statusPill('TAMPERED', 'danger') : statusPill('VERIFIED', 'ok')}</td>
+      </tr>`
+    )
+    .join('');
+
   const eventRows = [...filteredEvents]
     .reverse()
     .slice(0, 60)
@@ -309,6 +401,90 @@ export function renderSecurityAuditPanel(
         <div class="kpi-sub" style="margin-top:8px;">Session: ${actorSession?.active ? 'Verified' : 'Invalidated'} · ${state.layer5Anchors.length} Anchor(s)</div>
       </div>
     </div>
+
+    <section class="card" data-testid="panel-backpressure-metrics">
+      <div class="card-header">
+        <div>
+          <h2>Queue Backpressure &amp; Burst Telemetry</h2>
+          <div class="card-subtitle">Observable rate limits, Zero Trust PDP throttles, Idempotency-Key conflicts, and outbox queue saturation.</div>
+        </div>
+        ${
+          bp.outboxDepthTotal > 0 || bp.rateLimitRejectionsTotal > 0 || bp.pdpThrottledTotal > 0
+            ? statusPill('Backpressure Active', 'warn')
+            : statusPill('Nominal Capacity', 'ok')
+        }
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Outbox Queue Depth</div>
+          <div class="kpi-value" data-testid="bp-outbox-depth">${bp.outboxDepthTotal}</div>
+          <div class="kpi-sub">Retry Backoff: ${bp.retryBackoffTotal} · MVCC Conflicts: ${bp.mvccConflictsTotal} · Dead Letter: ${deadLetterCount}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Rate Limit Rejections (429)</div>
+          <div class="kpi-value" data-testid="bp-rate-limits">${bp.rateLimitRejectionsTotal}</div>
+          <div class="kpi-sub">Zero Trust PDP Throttles: <span data-testid="bp-pdp-throttles">${bp.pdpThrottledTotal}</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Idempotency Guard</div>
+          <div class="kpi-value" data-testid="bp-idempotency-conflicts">${bp.idempotencyConflictsTotal}</div>
+          <div class="kpi-sub">Cached Replays: <span data-testid="bp-idempotency-replays">${bp.idempotencyReplaysTotal}</span> · Hash Mismatches: ${bp.idempotencyConflictsTotal}</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" data-testid="panel-auditor-lens">
+      <div class="card-header">
+        <div>
+          <h2>Read-Only Auditor Compliance Lens</h2>
+          <div class="card-subtitle">Monotonic dispute claims, collateral locks, court reversals, DID verification digests, and pinned off-chain evidence (zero raw PII).</div>
+        </div>
+        ${
+          options.activeRole === 'AUDITOR'
+            ? statusPill('Read-Only Isolation · Zero Raw PII', 'ok')
+            : statusPill('Audit Inspection Scope', 'info')
+        }
+      </div>
+
+      <div class="split-2">
+        <div>
+          <h3 style="margin:0 0 8px;font-size:0.88rem;">Encumbered, Disputed &amp; Court-Reversed Parcels</h3>
+          <div class="table-wrapper" role="region" tabindex="0" aria-label="Disputed and encumbered parcels">
+            <table class="data-table" data-testid="auditor-disputed-parcels-table">
+              <thead><tr><th scope="col">Parcel</th><th scope="col">Lifecycle</th><th scope="col">Guard / Reference</th><th scope="col">Evidence CID</th></tr></thead>
+              <tbody>${auditorParcelRows || '<tr><td colspan="4" class="mono">No disputed, encumbered, or court-reversed parcels.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3 style="margin:0 0 8px;font-size:0.88rem;">Monotonic Claim Progression</h3>
+          <div class="table-wrapper" role="region" tabindex="0" aria-label="Monotonic dispute claim stages">
+            <table class="data-table" data-testid="auditor-claims-table">
+              <thead><tr><th scope="col">Claim</th><th scope="col">Parcel</th><th scope="col">Type</th><th scope="col">Stage</th><th scope="col">Digest</th></tr></thead>
+              <tbody>${claimStageRows || '<tr><td colspan="5" class="mono">No dispute claims submitted.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <details class="progressive-drawer" style="margin-top:12px;">
+        <summary>DID Verification Digests &amp; Pinned Off-Chain Evidence</summary>
+        <div class="split-2" style="margin-top:10px;">
+          <div class="table-wrapper" role="region" tabindex="0" aria-label="DID verification digests">
+            <table class="data-table" data-testid="auditor-did-table">
+              <thead><tr><th scope="col">DID Subject</th><th scope="col">Key ID</th><th scope="col">MSP</th><th scope="col">Status</th></tr></thead>
+              <tbody>${didDigestRows}</tbody>
+            </table>
+          </div>
+          <div class="table-wrapper" role="region" tabindex="0" aria-label="Off-chain evidence digests">
+            <table class="data-table" data-testid="auditor-evidence-table">
+              <thead><tr><th scope="col">CID</th><th scope="col">SHA-256</th><th scope="col">Pinning</th><th scope="col">Integrity</th></tr></thead>
+              <tbody>${evidenceDigestRows || '<tr><td colspan="4" class="mono">No off-chain evidence records.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    </section>
 
     <section class="card" data-testid="panel-custody">
       <div class="card-header">

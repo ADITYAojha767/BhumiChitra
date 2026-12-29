@@ -418,8 +418,8 @@ export async function seedBackendGenesis(
       );
       await client.query(
         `INSERT INTO parcels
-          (parcel_id, version, owner_commitment, current_deed_id, survey_cid, payload_sha256, lock_state, updated_at_ms)
-         VALUES ($1, 1, $2, $3, $4, $5, 'UNLOCKED', $6)
+          (parcel_id, version, owner_commitment, current_deed_id, survey_cid, payload_sha256, lock_state, encumbrance_count, collateral_locked, lien_holder_did, updated_at_ms)
+         VALUES ($1, 1, $2, $3, $4, $5, 'UNLOCKED', 1, TRUE, 'did:bhumi:lender-bank-01', $6)
          ON CONFLICT (parcel_id) DO NOTHING`,
         [
           secondParcelId,

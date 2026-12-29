@@ -7,6 +7,14 @@ import {
   SupabaseEventArchiveAdapter
 } from '../src/store/persistenceAdapter';
 import { mountBhumiChitraWorkbench } from '../src/ui/app';
+import {
+  buildParcelGeoJsonCollection,
+  buildPolygonFromCentroidOrInput,
+  DARK_OSM_TILE_URL,
+  getParcelPolygonStyle,
+  getTileConfigForTheme,
+  LIGHT_OSM_TILE_URL
+} from '../src/ui/components/cadastralMapPanel';
 
 describe('End-to-End Bhumi Chitra 3-Page Workbench, Shield Reveal, Dark Charcoal Theme & State Consistency', () => {
   beforeEach(() => {
@@ -152,23 +160,73 @@ describe('End-to-End Bhumi Chitra 3-Page Workbench, Shield Reveal, Dark Charcoal
     expect(cssSource).toContain('bottom: 20px');
     expect(cssSource).toContain('opacity: 0.065');
 
-    // Light/Dark theme toggle with zero EventStore state drift
+    // Visible prototype / non-statutory demonstration banner
+    const protoBanner = root.querySelector(
+      '[data-testid="prototype-demo-banner"]'
+    );
+    expect(protoBanner).toBeTruthy();
+    expect(protoBanner?.textContent).toContain('PROTOTYPE');
+    expect(protoBanner?.textContent).toContain('Non-statutory');
+
+    // Light/Dark theme toggle with zero EventStore state drift & Leaflet tile layer sync
     const headBeforeTheme = workbench.getStore().getHeadHash();
+    const mapWrapper = root.querySelector(
+      '[data-testid="cadastral-map-wrapper"]'
+    ) as HTMLElement;
+    expect(mapWrapper).toBeTruthy();
+    expect(mapWrapper.getAttribute('data-map-tile-theme')).toBe('light');
+    expect(mapWrapper.getAttribute('data-map-tile-url')).toBe(LIGHT_OSM_TILE_URL);
+
+    // Offline / headless coordinate-grid fallback exposes accessible polygons & non-intrusive notice
+    const fallbackNotice = root.querySelector(
+      '[data-testid="map-tile-fallback-notice"]'
+    ) as HTMLElement;
+    expect(fallbackNotice).toBeTruthy();
+    expect(fallbackNotice.hidden).toBe(false);
+
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     const themeBtn = root.querySelector(
       '[data-testid="theme-toggle-btn"]'
     ) as HTMLButtonElement;
     themeBtn.click();
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(mapWrapper.getAttribute('data-map-tile-theme')).toBe('dark');
+    expect(mapWrapper.getAttribute('data-map-tile-url')).toBe(DARK_OSM_TILE_URL);
+    expect(getTileConfigForTheme('dark').className).toBe('cadastral-dark-tile-layer');
+    expect(getTileConfigForTheme('light').className).toBe('cadastral-light-tile-layer');
     expect(themeBtn.getAttribute('aria-pressed')).toBe('true');
     expect(workbench.getStore().getHeadHash()).toBe(headBeforeTheme);
     themeBtn.click();
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(mapWrapper.getAttribute('data-map-tile-theme')).toBe('light');
+    expect(mapWrapper.getAttribute('data-map-tile-url')).toBe(LIGHT_OSM_TILE_URL);
 
-    // Plot search filters Interactive Survey Map & Property Title Card updates + triggers text animation
+    // Verify GeoJSON polygon status styling (#10B981 emerald Verified vs #F59E0B amber Hold/Step-Up)
+    expect(getParcelPolygonStyle('UNLOCKED', false).color).toBe('#10B981');
+    expect(getParcelPolygonStyle('FROZEN_CONTAINMENT', false).color).toBe('#F59E0B');
+    expect(getParcelPolygonStyle('STEP_UP_REQUIRED', true).color).toBe('#F59E0B');
+    const sampleGeo = buildParcelGeoJsonCollection([
+      {
+        parcelId: 'PARCEL-KA-101',
+        coords: [
+          [77.5946, 12.9716],
+          [77.5952, 12.9716],
+          [77.5952, 12.9721],
+          [77.5946, 12.9721]
+        ],
+        areaSqm: 1250,
+        version: 1,
+        lockState: 'UNLOCKED'
+      }
+    ]);
+    expect(sampleGeo.type).toBe('FeatureCollection');
+    expect(sampleGeo.features[0]?.geometry.coordinates[0]?.length).toBe(5);
+
+    // Plot search filters Interactive Survey Map & Property Title Card updates + triggers text animation + bidirectional sync
     const searchInput = root.querySelector(
       '[data-testid="global-parcel-search"]'
     ) as HTMLInputElement;
+    expect(root.querySelector('[data-testid="cadastral-leaflet-map"]')).toBeTruthy();
     expect(root.querySelectorAll('[data-parcel-poly]').length).toBe(2);
     searchInput.value = '202';
     searchInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -177,11 +235,27 @@ describe('End-to-End Bhumi Chitra 3-Page Workbench, Shield Reveal, Dark Charcoal
     searchInput.dispatchEvent(new Event('input', { bubbles: true }));
     expect(root.querySelectorAll('[data-parcel-poly]').length).toBe(2);
 
+    // Clicking Fit All Plots resets focus action cleanly
+    const fitAllBtn = root.querySelector(
+      '[data-testid="fit-all-plots-btn"]'
+    ) as HTMLButtonElement;
+    expect(fitAllBtn).toBeTruthy();
+    fitAllBtn.click();
+    expect(mapWrapper.getAttribute('data-map-last-action')).toBe('fit-all');
+
     const parcel202Btn = root.querySelector(
       '[data-testid="parcel-select-PARCEL-KA-202"]'
     ) as HTMLButtonElement;
     parcel202Btn.click();
     expect(workbench.getSelectedParcelId()).toBe('PARCEL-KA-202');
+    expect(mapWrapper.getAttribute('data-map-last-action')).toBe('focus-parcel');
+    expect(mapWrapper.getAttribute('data-map-focused-parcel')).toBe('PARCEL-KA-202');
+
+    // Centroid / blank coordinate builders generate valid GeoJSON survey rings
+    expect(
+      buildPolygonFromCentroidOrInput({ centroidText: '77.598, 12.975' }).length
+    ).toBe(4);
+    expect(buildPolygonFromCentroidOrInput({ fallbackIndex: 2 }).length).toBe(4);
     const titleCard = root.querySelector(
       '[data-testid="cadastral-parcel-inspector"]'
     );
@@ -291,8 +365,17 @@ describe('End-to-End Bhumi Chitra 3-Page Workbench, Shield Reveal, Dark Charcoal
     expect(s3State.outboxRecords['outbox-race-loser']?.status).toBe('MVCC_CONFLICT');
     expect(s3State.fabricWorldState[workbench.getContext().parcelId]?.version).toBe(2);
 
-    // One-click "Verify Authenticity" in Page 3
+    // One-click "Verify Authenticity" in Page 3 + Backpressure & Read-Only Auditor Lens
     workbench.setActiveView('security');
+    expect(
+      root.querySelector('[data-testid="panel-backpressure-metrics"]')
+    ).toBeTruthy();
+    expect(
+      root.querySelector('[data-testid="panel-auditor-lens"]')
+    ).toBeTruthy();
+    expect(
+      root.querySelector('[data-testid="auditor-claims-table"]')
+    ).toBeTruthy();
     const verifyBtn = root.querySelector(
       '[data-testid="audit-verify-replay-btn"]'
     ) as HTMLButtonElement;
@@ -379,12 +462,17 @@ describe('End-to-End Bhumi Chitra 3-Page Workbench, Shield Reveal, Dark Charcoal
         root.querySelector('[data-testid="connection-status-pill"]')?.textContent
       ).toContain('Connected · Persistent DB');
 
-      // Register New Plot modal flow in Page 1
+      // Register New Plot modal flow in Page 1 (also works when leaving optional coordinates blank)
       const openRegBtn = root.querySelector(
         '[data-testid="open-register-parcel-btn"]'
       ) as HTMLButtonElement;
       expect(openRegBtn.disabled).toBe(false);
       openRegBtn.click();
+
+      const coordsBox = root.querySelector(
+        '[data-testid="reg-coordinates"]'
+      ) as HTMLTextAreaElement;
+      coordsBox.value = '';
 
       const regForm = root.querySelector(
         '[data-testid="register-parcel-form"]'

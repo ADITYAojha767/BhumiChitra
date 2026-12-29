@@ -8,6 +8,23 @@ import {
   type ServerAlibiProof
 } from '../anchoring/merkleAnchorService.js';
 import {
+  cosignParcelAgreement,
+  createParcelAgreement,
+  editParcelAgreementTerms,
+  executeCourtOrderedReversal,
+  placeOrClearLienLock,
+  resolveDidAndVerifyCredentials,
+  transitionDisputeClaimStage,
+  type ServerClaimStage
+} from '../domain/complianceGuards.js';
+import {
+  fileSignedDisputeClaim,
+  isTransferPermittedForLifecycle,
+  transitionParcelLifecycle,
+  type ServerDisputeClaimType,
+  type ServerParcelLifecycleState
+} from '../domain/registryLifecycle.js';
+import {
   generateEd25519KeyPair,
   sha256Canonical,
   sha256Hex
@@ -28,6 +45,10 @@ import {
   collectServerMetrics,
   formatPrometheusMetrics
 } from '../telemetry/metrics.js';
+import {
+  createRuntimeCounters,
+  type RuntimeTelemetryCounters
+} from '../telemetry/runtimeCounters.js';
 import {
   executeServerDualCustodianRecovery,
   recordThreatAndContain,
@@ -58,11 +79,13 @@ export interface RouteDeps {
   readonly ledger: LedgerClientAdapter;
   readonly evidence: EvidenceStorageAdapter;
   readonly seed: SeededBackendContext;
+  readonly counters?: RuntimeTelemetryCounters;
   readonly startedAtMs?: number;
 }
 
 export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const { pool, ledger, evidence, seed } = deps;
+  const counters = deps.counters ?? createRuntimeCounters();
   const startedAtMs = deps.startedAtMs ?? Date.now();
 
   app.get('/healthz', async () => {
@@ -102,7 +125,7 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   app.get('/metrics', async (req, reply) => {
-    const metrics = await collectServerMetrics(pool, startedAtMs);
+    const metrics = await collectServerMetrics(pool, startedAtMs, counters);
     const accept = String(req.headers.accept ?? '');
     if (accept.includes('text/plain')) {
       reply.type('text/plain; version=0.0.4; charset=utf-8');
@@ -128,6 +151,7 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
       parcels,
       deeds,
       offchainEvidenceRows,
+      disputeClaimsRows,
       outbox,
       blocks,
       riskStates,
@@ -142,8 +166,9 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
       pool.query('SELECT * FROM parcels ORDER BY parcel_id ASC'),
       pool.query('SELECT * FROM deeds ORDER BY created_at_ms DESC'),
       pool.query(
-        'SELECT evidence_cid, sha256, parcel_id, survey_boundary_hash, parcel_area_sqm, deed_title_digest, tampered, stored_at_ms FROM offchain_evidence ORDER BY stored_at_ms ASC'
+        'SELECT evidence_cid, sha256, parcel_id, survey_boundary_hash, parcel_area_sqm, deed_title_digest, attachment_kind, pinned, pin_service, gc_protected, tampered, stored_at_ms FROM offchain_evidence ORDER BY stored_at_ms ASC'
       ),
+      pool.query('SELECT * FROM dispute_claims ORDER BY created_at_ms DESC'),
       listOutboxEvents(pool),
       ledger.listBlocks(),
       pool.query('SELECT * FROM zero_trust_risk_states ORDER BY entity_key ASC'),
@@ -181,6 +206,10 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
           survey_boundary_hash: String(row.survey_boundary_hash),
           parcel_area_sqm: Number(row.parcel_area_sqm),
           deed_title_digest: String(row.deed_title_digest),
+          attachment_kind: String(row.attachment_kind ?? 'SURVEY_PLOT'),
+          pinned: row.pinned !== undefined ? Boolean(row.pinned) : true,
+          pin_service: String(row.pin_service ?? 'local_pin_guard'),
+          gc_protected: row.gc_protected !== undefined ? Boolean(row.gc_protected) : true,
           tampered: Boolean(row.tampered),
           stored_at_ms: Number(row.stored_at_ms),
           surveyBoundaryGeoJson,
@@ -189,6 +218,7 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
       })
     );
 
+    const metricsSnap = await collectServerMetrics(pool, startedAtMs, counters);
     return {
       dbEngine: pool.engine,
       ledgerMode: ledger.mode,
@@ -199,6 +229,7 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
       sessions: sessions.rows,
       parcels: parcels.rows,
       deeds: deeds.rows,
+      disputeClaims: disputeClaimsRows.rows,
       offChainEvidence,
       outbox,
       blocks,
@@ -208,7 +239,16 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
       anchors: anchors.rows,
       spentNullifiers: nullifiers.rows,
       auditEvents: auditEvents.rows,
-      auditChain: chainCheck
+      auditChain: chainCheck,
+      backpressureMetrics: {
+        rateLimitRejectionsTotal: metricsSnap.rateLimitRejectionsTotal,
+        pdpThrottledTotal: metricsSnap.pdpThrottledTotal,
+        idempotencyReplaysTotal: metricsSnap.idempotencyReplaysTotal,
+        idempotencyConflictsTotal: metricsSnap.idempotencyConflictsTotal,
+        outboxDepthTotal: metricsSnap.outboxDepthTotal,
+        retryBackoffTotal: metricsSnap.outboxDepthByStatus.RETRY_BACKOFF ?? 0,
+        mvccConflictsTotal: metricsSnap.mvccConflictsTotal
+      }
     };
   });
 
@@ -282,6 +322,8 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
       readonly surveyBoundaryGeoJson: unknown;
       readonly parcelAreaSqm: number;
       readonly deedTitleText: string;
+      readonly attachmentKind?: 'SURVEY_PLOT' | 'DEED_ATTACHMENT' | 'DISASTER_INSPECTION';
+      readonly gcProtected?: boolean;
       readonly nowMs?: number;
     };
   }>(
@@ -295,6 +337,11 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
             parcelId: { type: 'string', minLength: 1, maxLength: 128 },
             parcelAreaSqm: { type: 'number', minimum: 1 },
             deedTitleText: { type: 'string', minLength: 1, maxLength: 512 },
+            attachmentKind: {
+              type: 'string',
+              enum: ['SURVEY_PLOT', 'DEED_ATTACHMENT', 'DISASTER_INSPECTION']
+            },
+            gcProtected: { type: 'boolean' },
             nowMs: { type: 'number' }
           }
         }
@@ -308,6 +355,8 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
           surveyBoundaryGeoJson: req.body.surveyBoundaryGeoJson,
           parcelAreaSqm: Number(req.body.parcelAreaSqm),
           deedTitleText: req.body.deedTitleText,
+          attachmentKind: req.body.attachmentKind,
+          gcProtected: req.body.gcProtected,
           nowMs: req.body.nowMs
         });
         return {
@@ -318,6 +367,10 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
             surveyBoundaryHash: stored.surveyBoundaryHash,
             parcelAreaSqm: stored.parcelAreaSqm,
             deedTitleDigest: stored.deedTitleDigest,
+            attachmentKind: stored.attachmentKind,
+            pinned: stored.pinned,
+            pinService: stored.pinService,
+            gcProtected: stored.gcProtected,
             encrypted: stored.encrypted,
             storedAtMs: stored.storedAtMs
           }
@@ -846,7 +899,11 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
         });
 
         if (!pdp.allowed) {
-          return { statusCode: 403, body: { accepted: false, pdp } };
+          if (pdp.throttled) counters.pdpThrottledTotal += 1;
+          return {
+            statusCode: pdp.throttled ? 429 : 403,
+            body: { accepted: false, pdp }
+          };
         }
 
         const parcel = await ledger.queryParcel(req.body.parcelId);
@@ -854,6 +911,62 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
           return {
             statusCode: 404,
             body: { accepted: false, error: 'Parcel not found' }
+          };
+        }
+
+        if (Boolean(parcel.collateral_locked) || Number(parcel.encumbrance_count ?? 0) > 0) {
+          return {
+            statusCode: 409,
+            body: {
+              accepted: false,
+              error: 'ERR_ENCUMBRANCE_COLLATERAL_LOCKED',
+              encumbranceCount: Number(parcel.encumbrance_count ?? 0),
+              lienHolderDid: parcel.lien_holder_did ?? null,
+              detail: `Parcel ${req.body.parcelId} carries an active encumbrance/collateral lock and cannot be transferred until cleared.`
+            }
+          };
+        }
+
+        const agreementId = (req.body as { readonly agreementId?: string }).agreementId;
+        if (agreementId) {
+          const agRes = await pool.query<{
+            status: string;
+            revision: number;
+            party_a_signature: string | null;
+            party_b_signature: string | null;
+          }>(
+            'SELECT status, revision, party_a_signature, party_b_signature FROM parcel_agreements WHERE agreement_id = $1 AND parcel_id = $2',
+            [agreementId, req.body.parcelId]
+          );
+          const ag = agRes.rows[0];
+          if (
+            !ag ||
+            ag.status !== 'RATIFIED' ||
+            !ag.party_a_signature ||
+            !ag.party_b_signature
+          ) {
+            return {
+              statusCode: 409,
+              body: {
+                accepted: false,
+                error: 'ERR_DUAL_COSIGN_REQUIRED',
+                agreementStatus: ag?.status ?? 'MISSING',
+                detail: `Dual-party ratified agreement required before transfer (current status: ${ag?.status ?? 'MISSING'}).`
+              }
+            };
+          }
+        }
+
+        const lifecycleState = parcel.lifecycle_state ?? 'on_sale';
+        if (!isTransferPermittedForLifecycle(lifecycleState)) {
+          return {
+            statusCode: 409,
+            body: {
+              accepted: false,
+              error: 'ERR_PARCEL_LIFECYCLE_BLOCKED',
+              lifecycleState,
+              detail: `Transfer denied while parcel ${req.body.parcelId} is in lifecycle state '${lifecycleState}'.`
+            }
           };
         }
 
@@ -919,7 +1032,7 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
         });
 
         return { statusCode: 200, body: { accepted: true, pdp, ...persisted } };
-      });
+      }, counters);
     }
   );
 
@@ -1144,5 +1257,258 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.get('/api/audit/verify-chain', async () => {
     return verifyAuditEventChain(pool);
+  });
+
+  app.get<{ Params: { readonly cid: string } }>(
+    '/api/evidence/:cid/gc-guard',
+    async (req) => {
+      return evidence.guardGarbageCollection(req.params.cid);
+    }
+  );
+
+  app.post<{
+    Params: { readonly parcelId: string };
+    Body: {
+      readonly toState: ServerParcelLifecycleState;
+      readonly actorId: string;
+      readonly sessionId: string;
+      readonly challengeId: string;
+      readonly nonce: string;
+      readonly sessionBindingHash: string;
+      readonly signingKeyId?: string;
+      readonly actorSignature?: string;
+      readonly contractId?: string;
+      readonly reason: string;
+      readonly nowMs?: number;
+    };
+  }>('/api/parcels/:parcelId/lifecycle', async (req, reply) => {
+    const nowMs = req.body.nowMs ?? Date.now();
+    const pdp = await evaluateServerPdp(pool, {
+      actorId: req.body.actorId,
+      sessionId: req.body.sessionId,
+      challengeId: req.body.challengeId,
+      nonce: req.body.nonce,
+      sessionBindingHash: req.body.sessionBindingHash,
+      action: 'SUBMIT_DEED_TRANSFER',
+      parcelId: req.params.parcelId,
+      nowMs
+    });
+    if (!pdp.allowed) {
+      reply.code(403);
+      return { accepted: false, pdp };
+    }
+
+    const res = await transitionParcelLifecycle(pool, {
+      parcelId: req.params.parcelId,
+      toState: req.body.toState,
+      actorId: req.body.actorId,
+      signingKeyId: req.body.signingKeyId,
+      actorSignature: req.body.actorSignature,
+      contractId: req.body.contractId,
+      reason: req.body.reason,
+      nowMs
+    });
+    if (!res.accepted) {
+      reply.code(res.errorCode === 'ERR_PARCEL_NOT_FOUND' ? 404 : 409);
+    }
+    return res;
+  });
+
+  app.post<{
+    Body: {
+      readonly claimId: string;
+      readonly parcelId: string;
+      readonly contractId: string;
+      readonly claimType: ServerDisputeClaimType;
+      readonly evidenceCid: string;
+      readonly evidenceDigest: string;
+      readonly signedTimestampMs: number;
+      readonly actorId: string;
+      readonly sessionId: string;
+      readonly challengeId: string;
+      readonly nonce: string;
+      readonly sessionBindingHash: string;
+      readonly signingKeyId: string;
+      readonly actorSignature: string;
+      readonly reason?: string;
+      readonly nowMs?: number;
+    };
+  }>('/api/claims', async (req, reply) => {
+    const nowMs = req.body.nowMs ?? Date.now();
+    const pdp = await evaluateServerPdp(pool, {
+      actorId: req.body.actorId,
+      sessionId: req.body.sessionId,
+      challengeId: req.body.challengeId,
+      nonce: req.body.nonce,
+      sessionBindingHash: req.body.sessionBindingHash,
+      action: 'SUBMIT_DEED_TRANSFER',
+      parcelId: req.body.parcelId,
+      nowMs
+    });
+    if (!pdp.allowed) {
+      reply.code(403);
+      return { accepted: false, pdp };
+    }
+
+    const res = await fileSignedDisputeClaim(pool, {
+      ...req.body,
+      nowMs
+    });
+    if (!res.accepted) {
+      reply.code(res.errorCode === 'ERR_PARCEL_NOT_FOUND' ? 404 : 400);
+    }
+    return res;
+  });
+
+  app.post<{
+    Params: { readonly parcelId: string };
+    Body: {
+      readonly courtOrderRef: string;
+      readonly actorId: string;
+      readonly sessionId: string;
+      readonly challengeId: string;
+      readonly nonce: string;
+      readonly sessionBindingHash: string;
+      readonly signingKeyId: string;
+      readonly actorSignature: string;
+      readonly reason: string;
+      readonly nowMs?: number;
+    };
+  }>('/api/parcels/:parcelId/court-reversal', async (req, reply) => {
+    const nowMs = req.body.nowMs ?? Date.now();
+    const pdp = await evaluateServerPdp(pool, {
+      actorId: req.body.actorId,
+      sessionId: req.body.sessionId,
+      challengeId: req.body.challengeId,
+      nonce: req.body.nonce,
+      sessionBindingHash: req.body.sessionBindingHash,
+      action: 'SUBMIT_DEED_TRANSFER',
+      parcelId: req.params.parcelId,
+      nowMs
+    });
+    if (!pdp.allowed) {
+      reply.code(pdp.throttled ? 429 : 403);
+      return { accepted: false, pdp };
+    }
+    const res = await executeCourtOrderedReversal(pool, {
+      parcelId: req.params.parcelId,
+      ...req.body,
+      nowMs
+    });
+    if (!res.accepted) {
+      reply.code(res.errorCode === 'ERR_PARCEL_NOT_FOUND' ? 404 : 400);
+    }
+    return res;
+  });
+
+  app.post<{
+    Params: { readonly parcelId: string };
+    Body: {
+      readonly operation: 'PLACE_LIEN' | 'CLEAR_LIEN';
+      readonly lienHolderDid: string;
+      readonly actorId: string;
+      readonly reason: string;
+      readonly nowMs?: number;
+    };
+  }>('/api/parcels/:parcelId/lien', async (req, reply) => {
+    const res = await placeOrClearLienLock(pool, {
+      parcelId: req.params.parcelId,
+      ...req.body
+    });
+    if (!res.accepted) {
+      reply.code(res.errorCode === 'ERR_PARCEL_NOT_FOUND' ? 404 : 409);
+    }
+    return res;
+  });
+
+  app.post<{
+    Body: {
+      readonly agreementId: string;
+      readonly parcelId: string;
+      readonly terms: Record<string, unknown>;
+      readonly partyAId: string;
+      readonly partyAKeyId: string;
+      readonly partyBId: string;
+      readonly partyBKeyId: string;
+      readonly nowMs?: number;
+    };
+  }>('/api/agreements', async (req, reply) => {
+    const res = await createParcelAgreement(pool, req.body);
+    if (!res.accepted) {
+      reply.code(res.errorCode === 'ERR_PARCEL_NOT_FOUND' ? 404 : 400);
+    }
+    return res;
+  });
+
+  app.post<{
+    Params: { readonly agreementId: string };
+    Body: {
+      readonly signerId: string;
+      readonly signatureHex: string;
+      readonly nowMs?: number;
+    };
+  }>('/api/agreements/:agreementId/cosign', async (req, reply) => {
+    const res = await cosignParcelAgreement(pool, {
+      agreementId: req.params.agreementId,
+      ...req.body
+    });
+    if (!res.accepted) {
+      reply.code(res.errorCode === 'ERR_AGREEMENT_NOT_FOUND' ? 404 : 400);
+    }
+    return res;
+  });
+
+  app.patch<{
+    Params: { readonly agreementId: string };
+    Body: {
+      readonly editorId: string;
+      readonly updatedTerms: Record<string, unknown>;
+      readonly nowMs?: number;
+    };
+  }>('/api/agreements/:agreementId/terms', async (req, reply) => {
+    const res = await editParcelAgreementTerms(pool, {
+      agreementId: req.params.agreementId,
+      ...req.body
+    });
+    if (!res.accepted) {
+      reply.code(404);
+    }
+    return res;
+  });
+
+  app.post<{
+    Params: { readonly claimId: string };
+    Body: {
+      readonly toStage: ServerClaimStage;
+      readonly actorId: string;
+      readonly signingKeyId: string;
+      readonly actorSignature: string;
+      readonly reason: string;
+      readonly nowMs?: number;
+    };
+  }>('/api/claims/:claimId/stage', async (req, reply) => {
+    const res = await transitionDisputeClaimStage(pool, {
+      claimId: req.params.claimId,
+      ...req.body
+    });
+    if (!res.accepted) {
+      reply.code(
+        res.errorCode === 'ERR_CLAIM_NOT_FOUND'
+          ? 404
+          : res.errorCode === 'ERR_MONOTONIC_CLAIM_VIOLATION'
+            ? 409
+            : 400
+      );
+    }
+    return res;
+  });
+
+  app.get<{
+    Querystring: { readonly parcelId?: string; readonly actorId?: string };
+  }>('/api/audit/did-vc-lookup', async (req) => {
+    return resolveDidAndVerifyCredentials(pool, {
+      parcelId: req.query.parcelId,
+      actorId: req.query.actorId
+    });
   });
 }

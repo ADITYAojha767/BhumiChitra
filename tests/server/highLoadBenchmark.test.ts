@@ -22,10 +22,17 @@ describe('Production Limits: High-Load Concurrency Benchmark, Rate Limits, Idemp
     });
 
     expect(report.sustainedCommitted).toBe(20);
+    expect(report.transfersPerSec).toBeGreaterThan(0);
+    expect(report.latencyMs.p50Ms).toBeGreaterThanOrEqual(0);
+    expect(report.latencyMs.p95Ms).toBeGreaterThanOrEqual(report.latencyMs.p50Ms);
+    expect(report.latencyMs.maxMs).toBeGreaterThanOrEqual(report.latencyMs.p95Ms);
     expect(report.mvccRaceWinners).toBe(1);
     expect(report.mvccRaceConflicts).toBe(5);
     expect(report.deadLettersVerified).toBe(1);
     expect(report.containmentBlockedOutbox).toBe(true);
+    expect(report.rateLimitSaturationRequests).toBe(25);
+    expect(report.rateLimitAcceptedCount).toBe(10);
+    expect(report.rateLimitDropoffCount).toBe(15);
     expect(report.layer5AnchoredBlocks).toBeGreaterThanOrEqual(20);
     expect(report.alibiVerified).toBe(true);
     expect(report.duplicateBlockTxIds).toBe(0);

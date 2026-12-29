@@ -17,9 +17,11 @@ import {
 import { loadServerConfig, type ServerConfig } from './config.js';
 import { createDatabasePool, type DatabasePool } from './db/dbPool.js';
 import { runMigrations } from './db/migrator.js';
+import { seedDemoData } from './db/seedDemoData.js';
 import { PgOutboxRelayWorker } from './fabric/outboxWorker.js';
 import { registerApiRoutes } from './routes/apiRoutes.js';
 import { seedBackendGenesis, type SeededBackendContext } from './seed/bootstrap.js';
+import { createRuntimeCounters } from './telemetry/runtimeCounters.js';
 
 export interface BuiltServer {
   readonly app: FastifyInstance;
@@ -44,6 +46,27 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   '.map': 'application/json; charset=utf-8',
   '.ico': 'image/x-icon'
 };
+
+export function buildContentSecurityPolicy(config: ServerConfig): string {
+  const imgSources = Array.from(
+    new Set(["'self'", 'data:', 'blob:', ...config.cspTileOrigins])
+  ).join(' ');
+  const connectSources = Array.from(
+    new Set(["'self'", ...config.cspTileOrigins, ...config.cspConnectSrcExtra])
+  ).join(' ');
+  return [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    `img-src ${imgSources}`,
+    `connect-src ${connectSources}`
+  ].join('; ');
+}
 
 export async function buildServer(opts?: {
   readonly config?: ServerConfig;
@@ -87,6 +110,10 @@ export async function buildServer(opts?: {
     config.pgliteDataDir
   );
 
+  if (config.seedDemoData) {
+    await seedDemoData(pool, evidence, seed, { nowMs: opts?.nowMs });
+  }
+
   const app = Fastify({
     logger: config.logRequests,
     genReqId: (req) => {
@@ -99,9 +126,11 @@ export async function buildServer(opts?: {
   });
   await app.register(cors, { origin: true });
 
-  // Security headers & X-Request-Id propagation on all responses
+  // Security headers, locked-down CSP (Leaflet OSM/CARTO tile allowlist), and X-Request-Id
+  const cspHeader = buildContentSecurityPolicy(config);
   app.addHook('onSend', async (req, reply) => {
     reply.header('X-Request-Id', req.id);
+    reply.header('Content-Security-Policy', cspHeader);
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -110,6 +139,7 @@ export async function buildServer(opts?: {
   });
 
   // Per-IP / route sliding-window rate limiter (bypasses health/ready/metrics probes)
+  const counters = createRuntimeCounters();
   const rateWindows = new Map<string, { count: number; resetAtMs: number }>();
   app.addHook('onRequest', async (req, reply) => {
     const urlPath = (req.url || '/').split('?')[0] || '/';
@@ -134,6 +164,7 @@ export async function buildServer(opts?: {
     reply.header('X-RateLimit-Remaining', String(remaining));
 
     if (entry.count > config.rateLimitMaxRequests) {
+      counters.rateLimitRejectionsTotal += 1;
       const retrySec = Math.max(1, Math.ceil((entry.resetAtMs - now) / 1000));
       reply.header('Retry-After', String(retrySec));
       reply.code(429).send({
@@ -159,7 +190,7 @@ export async function buildServer(opts?: {
     });
   }
 
-  registerApiRoutes(app, { pool, ledger, evidence, seed, startedAtMs });
+  registerApiRoutes(app, { pool, ledger, evidence, seed, counters, startedAtMs });
 
   // Serve built frontend static assets in single-container production deployments
   if (config.serveStaticDir && existsSync(config.serveStaticDir)) {

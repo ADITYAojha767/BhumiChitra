@@ -12,15 +12,33 @@ export interface HighLoadBenchmarkReport {
   readonly elapsedMs: number;
   readonly sustainedTransfersSubmitted: number;
   readonly sustainedCommitted: number;
+  readonly transfersPerSec: number;
+  readonly latencyMs: {
+    readonly p50Ms: number;
+    readonly p95Ms: number;
+    readonly maxMs: number;
+  };
   readonly mvccRaceContenders: number;
   readonly mvccRaceWinners: number;
   readonly mvccRaceConflicts: number;
   readonly deadLettersVerified: number;
   readonly containmentBlockedOutbox: boolean;
+  readonly rateLimitSaturationRequests: number;
+  readonly rateLimitAcceptedCount: number;
+  readonly rateLimitDropoffCount: number;
   readonly layer5AnchoredBlocks: number;
   readonly alibiVerified: boolean;
   readonly duplicateBlockTxIds: number;
   readonly committedBlocksTotal: number;
+}
+
+function percentile(sortedAsc: readonly number[], p: number): number {
+  if (sortedAsc.length === 0) return 0;
+  const idx = Math.min(
+    sortedAsc.length - 1,
+    Math.max(0, Math.ceil((p / 100) * sortedAsc.length) - 1)
+  );
+  return Number((sortedAsc[idx] ?? 0).toFixed(2));
 }
 
 export async function runHighLoadBenchmark(opts?: {
@@ -37,7 +55,8 @@ export async function runHighLoadBenchmark(opts?: {
     ...process.env,
     PGLITE_DATA_DIR: 'memory://',
     OUTBOX_POLL_INTERVAL_MS: '0',
-    OUTBOX_JITTER_MS: '0'
+    OUTBOX_JITTER_MS: '0',
+    RATE_LIMIT_MAX_REQUESTS: '300'
   });
   const srv = await buildServer({ config: cfg });
 
@@ -104,8 +123,10 @@ export async function runHighLoadBenchmark(opts?: {
       }
     }
 
+    const transferLatenciesMs: number[] = [];
     await Promise.all(
       batchParcelIds.map(async (parcelId, idx) => {
+        const t0 = performance.now();
         const outboxId = `bench-tx-${idx + 1}`;
         await persistDeedAndOutboxAtomically(srv.pool, {
           outboxId,
@@ -125,6 +146,7 @@ export async function runHighLoadBenchmark(opts?: {
           newOwnerCommitment: sha256Hex(`COMMIT:${outboxId}`),
           nullifierHex: sha256Hex(`NULLIFIER:${outboxId}`)
         });
+        transferLatenciesMs.push(performance.now() - t0);
       })
     );
 
@@ -132,11 +154,14 @@ export async function runHighLoadBenchmark(opts?: {
       workerId: 'bench-relay',
       jitterMs: 5
     });
+    const relayStart = performance.now();
     const batchSummary = await relayWorker.pollBatch(srv.pool, srv.ledger, {
       batchSize: parcelCount + 5,
       concurrency: workerConcurrency,
       faults: { endorsers: srv.seed.endorsers }
     });
+    const relayElapsedSec = Math.max(0.001, (performance.now() - relayStart) / 1000);
+    const sortedLatencies = [...transferLatenciesMs].sort((a, b) => a - b);
 
     // 2. Concurrent MVCC race on PARCEL-KA-101
     const raceIds: string[] = [];
@@ -270,15 +295,50 @@ export async function runHighLoadBenchmark(opts?: {
 
     const metrics = await collectServerMetrics(srv.pool, startedMs);
 
+    // 6. Saturation wave against a rate-limited server instance measuring graceful 429 drop-offs
+    const satCfg = loadServerConfig({
+      ...process.env,
+      PGLITE_DATA_DIR: 'memory://',
+      OUTBOX_POLL_INTERVAL_MS: '0',
+      RATE_LIMIT_MAX_REQUESTS: '10',
+      RATE_LIMIT_WINDOW_MS: '60000'
+    });
+    const satSrv = await buildServer({ config: satCfg });
+    const satTotal = 25;
+    let satAccepted = 0;
+    let satDropped = 0;
+    try {
+      const satResults = await Promise.all(
+        Array.from({ length: satTotal }, () =>
+          satSrv.app.inject({ method: 'GET', url: '/api/health' })
+        )
+      );
+      for (const r of satResults) {
+        if (r.statusCode === 200) satAccepted += 1;
+        else if (r.statusCode === 429) satDropped += 1;
+      }
+    } finally {
+      await satSrv.close();
+    }
+
     return {
       elapsedMs: Date.now() - startedMs,
       sustainedTransfersSubmitted: parcelCount,
       sustainedCommitted: batchSummary.committed,
+      transfersPerSec: Number((batchSummary.committed / relayElapsedSec).toFixed(2)),
+      latencyMs: {
+        p50Ms: percentile(sortedLatencies, 50),
+        p95Ms: percentile(sortedLatencies, 95),
+        maxMs: percentile(sortedLatencies, 100)
+      },
       mvccRaceContenders: mvccContenders,
       mvccRaceWinners,
       mvccRaceConflicts,
       deadLettersVerified: metrics.deadLetterTotal,
       containmentBlockedOutbox: blockedRes.blockedByContainment,
+      rateLimitSaturationRequests: satTotal,
+      rateLimitAcceptedCount: satAccepted,
+      rateLimitDropoffCount: satDropped,
       layer5AnchoredBlocks: anchorRes
         ? anchorRes.to_block_number - anchorRes.from_block_number + 1
         : 0,

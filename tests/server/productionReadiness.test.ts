@@ -44,6 +44,28 @@ describe('Production Server Static SPA Serving, Cache Headers & Clean Shutdown',
         expect(rootRes.headers['cache-control']).toContain('no-cache');
         expect(rootRes.payload).toContain('Bhumi Chitra');
 
+        // Verify locked-down CSP allows OSM/CARTO Leaflet tile hosts without broad wildcards or unsafe scripts
+        const csp = String(rootRes.headers['content-security-policy'] ?? '');
+        expect(csp).toContain("script-src 'self'");
+        expect(csp).toContain("object-src 'none'");
+        expect(csp).toContain("frame-ancestors 'none'");
+        expect(csp).toContain(
+          "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com"
+        );
+        expect(csp).toContain(
+          "connect-src 'self' https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com"
+        );
+        expect(csp).not.toContain("'unsafe-eval'");
+
+        // Reject wildcard '*' or directive injection in CSP_TILE_ORIGINS
+        expect(() =>
+          loadServerConfig({
+            ...process.env,
+            PGLITE_DATA_DIR: 'memory://',
+            CSP_TILE_ORIGINS: 'https://*'
+          })
+        ).toThrow(/Invalid CSP_TILE_ORIGINS/);
+
         // 2. SPA client-route fallback returns index.html
         const spaRes = await srv.app.inject({
           method: 'GET',

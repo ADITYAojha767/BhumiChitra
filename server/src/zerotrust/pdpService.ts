@@ -135,7 +135,11 @@ export interface ServerPdpDecision {
   readonly keyStatus: string;
   readonly riskScore: number;
   readonly containmentLevel: string;
+  readonly privilegeDowngraded: boolean;
+  readonly throttled: boolean;
 }
+
+const sessionLastAttemptMs = new Map<string, number>();
 
 /**
  * Continuous per-request Zero Trust PDP verification backed by PostgreSQL state.
@@ -268,11 +272,23 @@ export async function evaluateServerPdp(
     const actorRisk = actorRiskRes.rows[0];
     const riskScore = Number(actorRisk?.risk_score ?? 0);
     const containmentLevel = actorRisk?.containment_level ?? 'NOMINAL';
+    const privilegeDowngraded = Boolean(actorRisk?.step_up_required) || riskScore >= 40;
+    let throttled = false;
 
     if (
       req.action !== 'DUAL_CUSTODIAN_UNFREEZE' &&
       req.action !== 'STEP_UP_ATTESTATION'
     ) {
+      if (privilegeDowngraded) {
+        const prevAttempt = sessionLastAttemptMs.get(req.sessionId);
+        if (prevAttempt !== undefined && nowMs - prevAttempt < 250) {
+          throttled = true;
+          reasons.push(
+            `Session ${req.sessionId} throttled under risk containment (score ${riskScore} >= 40; privilege downgraded to read/step-up only).`
+          );
+        }
+        sessionLastAttemptMs.set(req.sessionId, nowMs);
+      }
       if (req.parcelId) {
         const parcelRes = await client.query<{ lock_state: string }>(
           'SELECT lock_state FROM parcels WHERE parcel_id = $1',
@@ -286,7 +302,7 @@ export async function evaluateServerPdp(
       }
       if (actorRisk?.step_up_required) {
         reasons.push(
-          `Risk score ${riskScore} >= 40 (WARN): step-up attestation required before proceeding.`
+          `Risk score ${riskScore} >= 40 (WARN): privilege downgraded; step-up attestation required before proceeding.`
         );
       }
     }
@@ -325,7 +341,9 @@ export async function evaluateServerPdp(
       signatureVerified,
       keyStatus,
       riskScore,
-      containmentLevel
+      containmentLevel,
+      privilegeDowngraded,
+      throttled
     };
   });
 }

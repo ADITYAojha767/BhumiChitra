@@ -4,6 +4,7 @@ import type {
   AlibiVerificationResult,
   CustodyKeyRecord,
   DidDocument,
+  DisputeClaimRecord,
   ExternalMerkleAnchor,
   FabricBlock,
   FabricParcelState,
@@ -71,6 +72,7 @@ export interface WorkbenchState {
   }>>;
   readonly layer5Anchors: readonly ExternalMerkleAnchor[];
   readonly alibiVerifications: readonly AlibiVerificationResult[];
+  readonly disputeClaims: Readonly<Record<string, DisputeClaimRecord>>;
 }
 
 export function createInitialWorkbenchState(): WorkbenchState {
@@ -102,7 +104,8 @@ export function createInitialWorkbenchState(): WorkbenchState {
     fabricBlocks: [],
     committedIdempotencyKeys: {},
     layer5Anchors: [],
-    alibiVerifications: []
+    alibiVerifications: [],
+    disputeClaims: {}
   };
 }
 
@@ -669,6 +672,7 @@ export function reduceWorkbenchEvent(
             evidenceCid: event.evidenceCid,
             lastTxId: event.txId,
             lastBlockNumber: event.block.blockNumber,
+            lifecycleState: 'on_sale',
             updatedAtTick: event.logicalTick
           }
         },
@@ -843,6 +847,7 @@ export function reduceWorkbenchEvent(
       for (const tx of event.block.transactions) {
         if (tx.valid) {
           committedTxId = tx.txId;
+          const prevParcel = nextWorldState[tx.parcelId];
           nextWorldState[tx.parcelId] = {
             parcelId: tx.parcelId,
             version: tx.writeSet.nextVersion,
@@ -851,6 +856,12 @@ export function reduceWorkbenchEvent(
             evidenceCid: tx.writeSet.evidenceCid,
             lastTxId: tx.txId,
             lastBlockNumber: event.block.blockNumber,
+            lifecycleState:
+              prevParcel?.lifecycleState === 'contested_hold' ||
+              prevParcel?.lifecycleState === 'voided_reversal'
+                ? prevParcel.lifecycleState
+                : 'transferred',
+            ...(prevParcel?.contractId ? { contractId: prevParcel.contractId } : {}),
             updatedAtTick: event.logicalTick
           };
         }
@@ -983,5 +994,115 @@ export function reduceWorkbenchEvent(
         ...base,
         alibiVerifications: [...base.alibiVerifications, event.result]
       };
+
+    case 'PARCEL_LIFECYCLE_TRANSITIONED': {
+      const existingParcel = base.fabricWorldState[event.parcelId];
+      if (!existingParcel) {
+        return base;
+      }
+      return {
+        ...base,
+        fabricWorldState: {
+          ...base.fabricWorldState,
+          [event.parcelId]: {
+            ...existingParcel,
+            lifecycleState: event.toState,
+            ...(event.contractId ? { contractId: event.contractId } : {}),
+            updatedAtTick: event.logicalTick
+          }
+        }
+      };
+    }
+
+    case 'DISPUTE_CLAIM_FILED':
+      return {
+        ...base,
+        disputeClaims: {
+          ...base.disputeClaims,
+          [event.claim.claimId]: event.claim
+        }
+      };
+
+    case 'DISPUTE_CLAIM_RESOLVED': {
+      const existingClaim = base.disputeClaims[event.claimId];
+      if (!existingClaim) {
+        return base;
+      }
+      return {
+        ...base,
+        disputeClaims: {
+          ...base.disputeClaims,
+          [event.claimId]: {
+            ...existingClaim,
+            status: event.nextStatus
+          }
+        }
+      };
+    }
+
+    case 'VOIDED_BY_COURT_ORDER': {
+      const existingParcel = base.fabricWorldState[event.parcelId];
+      if (!existingParcel) {
+        return base;
+      }
+      return {
+        ...base,
+        fabricWorldState: {
+          ...base.fabricWorldState,
+          [event.parcelId]: {
+            ...existingParcel,
+            lifecycleState: 'voided_reversal',
+            courtOrderRef: event.courtOrderRef,
+            updatedAtTick: event.logicalTick
+          }
+        }
+      };
+    }
+
+    case 'DISPUTE_CLAIM_STAGE_TRANSITIONED': {
+      const existingClaim = base.disputeClaims[event.claimId];
+      if (!existingClaim) {
+        return base;
+      }
+      const nextStatus =
+        event.toStage === 'HANDLED'
+          ? 'RESOLVED'
+          : event.toStage === 'CANCELED'
+            ? 'VOIDED'
+            : event.toStage === 'PROCESSING'
+              ? 'UNDER_REVIEW'
+              : 'OPEN';
+      return {
+        ...base,
+        disputeClaims: {
+          ...base.disputeClaims,
+          [event.claimId]: {
+            ...existingClaim,
+            claimStage: event.toStage,
+            status: nextStatus
+          }
+        }
+      };
+    }
+
+    case 'PARCEL_LIEN_UPDATED': {
+      const existingParcel = base.fabricWorldState[event.parcelId];
+      if (!existingParcel) {
+        return base;
+      }
+      return {
+        ...base,
+        fabricWorldState: {
+          ...base.fabricWorldState,
+          [event.parcelId]: {
+            ...existingParcel,
+            encumbranceCount: event.encumbranceCount,
+            collateralLocked: event.collateralLocked,
+            ...(event.lienHolderDid ? { lienHolderDid: event.lienHolderDid } : {}),
+            updatedAtTick: event.logicalTick
+          }
+        }
+      };
+    }
   }
 }

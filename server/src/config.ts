@@ -9,6 +9,11 @@ import { parseAes256KeyHex } from './crypto/realCrypto.js';
 export const NON_PROD_LOCAL_DEV_EVIDENCE_KEY_HEX =
   '4b68756d694368697472614e6f6e50726f644465764b65793230323641455321';
 
+export const DEFAULT_CSP_TILE_ORIGINS: readonly string[] = [
+  'https://*.tile.openstreetmap.org',
+  'https://*.basemaps.cartocdn.com'
+];
+
 export interface ServerConfig {
   readonly port: number;
   readonly host: string;
@@ -21,7 +26,10 @@ export interface ServerConfig {
   readonly rateLimitMaxRequests: number;
   readonly rateLimitWindowMs: number;
   readonly serveStaticDir: string | null;
+  readonly seedDemoData: boolean;
   readonly logRequests: boolean;
+  readonly cspTileOrigins: readonly string[];
+  readonly cspConnectSrcExtra: readonly string[];
   readonly evidenceEncryptionKeyHex: string;
   readonly evidenceEncryptionKeySource: 'env' | 'non_prod_local_dev_fallback';
   readonly adapterTimeoutMs: number;
@@ -53,6 +61,29 @@ function parsePositiveInt(
     throw new Error(`Invalid ${name}: ${raw}`);
   }
   return val;
+}
+
+const VALID_CSP_ORIGIN_RE =
+  /^https:\/\/(?:\*\.)?[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d{1,5})?$|^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/;
+
+function parseCspOrigins(
+  raw: string | undefined,
+  fallback: readonly string[],
+  name: string
+): readonly string[] {
+  const trimmed = raw?.trim();
+  if (trimmed === undefined || trimmed === '') {
+    return fallback;
+  }
+  const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+  for (const token of tokens) {
+    if (!VALID_CSP_ORIGIN_RE.test(token)) {
+      throw new Error(
+        `Invalid ${name} entry '${token}': wildcards (*), quotes, and unsafe schemes are forbidden.`
+      );
+    }
+  }
+  return tokens;
 }
 
 export function loadServerConfig(
@@ -119,6 +150,18 @@ export function loadServerConfig(
     'RATE_LIMIT_WINDOW_MS'
   );
 
+  const cspTileOrigins = parseCspOrigins(
+    env.CSP_TILE_ORIGINS,
+    DEFAULT_CSP_TILE_ORIGINS,
+    'CSP_TILE_ORIGINS'
+  );
+
+  const cspConnectSrcExtra = parseCspOrigins(
+    env.CSP_CONNECT_SRC_EXTRA,
+    [],
+    'CSP_CONNECT_SRC_EXTRA'
+  );
+
   const rawStaticDir = env.SERVE_STATIC_DIR?.trim();
   let serveStaticDir: string | null = null;
   if (rawStaticDir === 'none' || rawStaticDir === 'false') {
@@ -141,7 +184,10 @@ export function loadServerConfig(
     rateLimitMaxRequests,
     rateLimitWindowMs,
     serveStaticDir,
+    seedDemoData: env.SEED_DEMO_DATA === 'true',
     logRequests: env.LOG_REQUESTS === 'true',
+    cspTileOrigins,
+    cspConnectSrcExtra,
     evidenceEncryptionKeyHex,
     evidenceEncryptionKeySource: envKeyHex
       ? 'env'

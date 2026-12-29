@@ -4,7 +4,10 @@
 
 # Bhumi Chitra — Glass-Box Zero Trust Land Deed, Survey & SMR Workbench
 
-**Bhumi Chitra** is an observable, deterministic, full-stack Zero Trust workbench for land deed registration, survey record integrity, selective-disclosure title verification, transactional outbox delivery, Hyperledger Fabric State Machine Replication (SMR), and Layer 5 external Merkle anchoring.
+> [!NOTE]
+> **Prototype & Non-Statutory Disclaimer:** Bhumi Chitra is a glass-box engineering prototype demonstrating Zero Trust architecture, selective-disclosure verification, ACID transactional outbox delivery, Hyperledger Fabric State Machine Replication (SMR) semantics, and Layer 5 external Merkle anchoring. All parcels, deeds, claims, cryptographic keys, and metrics are strictly **synthetic demonstration data**—this workbench does not issue statutory land titles or legal encumbrances.
+
+**Bhumi Chitra** is an observable, deterministic, full-stack Zero Trust workbench for land deed registration, survey record integrity, selective-disclosure title verification, transactional outbox delivery, Hyperledger Fabric SMR, and Layer 5 external Merkle anchoring.
 
 Every commitment, spent nullifier, outbox transition, `MVCC_READ_CONFLICT`, Zero Trust risk score, revocation threshold, and architectural layer boundary is inspectable in real time from a single event-sourced store (`EventStore` in the browser UI) and an ACID PostgreSQL + Fastify backend (`server/`).
 
@@ -53,7 +56,9 @@ Bhumi Chitra explicitly separates client privacy from permissioned ledger govern
   - `>= 40` (**WARN**): requires step-up attestation (`STEP_UP_ATTESTATION`).
   - `>= 70` (**QUARANTINE**): locks parcel to `FROZEN_CONTAINMENT` and blocks pending outbox dispatches for that parcel (`ERR_PARCEL_FROZEN_CONTAINMENT`).
   - `>= 90` (**AUTO_REVOKE**): revokes actor keys (`revocations` + `custody_keys`), invalidates active sessions, appends to the immutable audit log, and requires **two distinct active custodians** (`executeServerDualCustodianRecovery` / `executeDualCustodianRecovery`) to unfreeze.
-- **AES-256-GCM Off-Chain Encryption (`arXiv:2605.02824v1`):** `LocalContentAddressedStore` and `IpfsHttpEvidenceAdapter` encrypt survey geometries and deed payloads with AES-256-GCM (`node:crypto`) using parcel-bound AAD (`bhumi-chitra:parcel:<parcelId>:evidence:v1`) **before** computing `SHA-256` and `CIDv1` (`bafy...`), preventing plaintext exposure by content address alone.
+- **Off-Chain Encryption, Pinning & GC Safeguards (`arXiv:2605.02824v1`):** `LocalContentAddressedStore` and `IpfsHttpEvidenceAdapter` encrypt survey geometries, deed attachments (`DEED_ATTACHMENT`), and inspection records (`DISASTER_INSPECTION`) with AES-256-GCM (`node:crypto`) using parcel-bound AAD **before** computing `SHA-256` and `CIDv1` (`bafy...`). Pinning (`?pin=true` on Kubo IPFS) and `guardGarbageCollection` prevent purging any evidence referenced by active parcels, deeds, signed `dispute_claims`, or committed Layer 5 Merkle anchors.
+- **Explicit Property Lifecycle & Signed Dispute Claims:** Every parcel maintains explicit lifecycle progression (`draft` -> `pending_approval` -> `on_sale` -> `contested_hold` / `transferred` / `voided_reversal`) alongside Ed25519-signed `dispute_claims` (`POST /api/claims`, `POST /api/parcels/:parcelId/lifecycle`) appended immutably to `EventStore` and `audit_events`. Transfers are rejected while a parcel is in `contested_hold` or `voided_reversal`.
+- **Ledger Adapter Boundaries:** `LocalPostgresLedgerAdapter` and `FabricGatewayLedgerAdapter` keep Hyperledger Fabric `X509_MSP` endorsement policies strictly isolated from `IDEMIX_MSP` client presentations while preserving clean adapter boundaries for optional fast-identity consortium profiles (such as Hyperledger Iroha-style signed identity flows).
 
 ---
 
@@ -79,6 +84,9 @@ Bhumi Chitra explicitly separates client privacy from permissioned ledger govern
 | `POST /api/sessions/switch` | Authenticates active workspace role (`REGISTRAR`, `BUYER`, `LENDER`, `AUDITOR`) and issues a single-use challenge nonce |
 | `POST /api/evidence` | Encrypts survey/deed evidence via AES-256-GCM prior to CIDv1/SHA-256 derivation (`Idempotency-Key` supported) |
 | `POST /api/parcels` | PDP-gated atomic plot registration (`REGISTER_PARCEL` restricted to `REGISTRAR`, `Idempotency-Key` supported) |
+| `POST /api/parcels/:parcelId/lifecycle` | PDP-gated parcel lifecycle transition (`draft`, `pending_approval`, `on_sale`, `contested_hold`, `transferred`, `voided_reversal`) |
+| `POST /api/claims` | Files an Ed25519-signed dispute/inspection claim (`dispute_claims`) and places parcel on `contested_hold` |
+| `GET /api/evidence/:cid/gc-guard` | Evaluates GC safeguard protecting active parcels, deeds, claims, and Merkle-anchored evidence CIDs |
 | `POST /api/challenges` | Issues a CSPRNG single-use Zero Trust challenge nonce |
 | `POST /api/zerotrust/pdp` | Evaluates continuous PDP (`Hash(ID \|\| nonce)`, Ed25519 signature, key status, least-privilege, containment) |
 | `POST /api/zerotrust/threats` | Records a threat signal (`REPLAY_BURST`, `SHADOW_MUTATION`, `CUSTODY_DESYNC`, `VELOCITY_ANOMALY`) and enforces `40/70/90` thresholds |
@@ -107,6 +115,7 @@ Bhumi Chitra explicitly separates client privacy from permissioned ledger govern
 | `HOST` | `127.0.0.1` | Fastify bind address (`0.0.0.0` in Docker) |
 | `DATABASE_URL` | *(unset)* | PostgreSQL connection string (`pg.Pool`). When unset, runs disk-persisted PGlite |
 | `PGLITE_DATA_DIR` | `.data/bhumi-chitra-pg` | Storage path when running PGlite (`memory://` under Vitest) |
+| `SEED_DEMO_DATA` | `false` | Auto-seed 8 synthetic parcels, co-signed history, claims & Layer 5 anchor on startup (`false` in prod) |
 | `EVIDENCE_ENCRYPTION_KEY_HEX` | *(non-prod dev fallback)* | 64-char hex (256-bit) AES-256-GCM key for pre-CID off-chain evidence encryption (required in production) |
 | `OUTBOX_POLL_INTERVAL_MS` | `1500` | Background outbox relay polling interval (`0` disables timer under tests) |
 | `OUTBOX_BATCH_SIZE` | `10` | Max outbox rows drained per poll cycle via `FOR UPDATE SKIP LOCKED` |
@@ -114,6 +123,8 @@ Bhumi Chitra explicitly separates client privacy from permissioned ledger govern
 | `OUTBOX_JITTER_MS` | `250` | Random retry backoff jitter (`ms`) to prevent thundering herds |
 | `RATE_LIMIT_MAX_REQUESTS` | `240` | Per-IP/route rate limit threshold per sliding window |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limit sliding window (`ms`) |
+| `CSP_TILE_ORIGINS` | `https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com` | Strict allowlist for Leaflet tile/attribution imagery (`img-src`, `connect-src`); wildcards (`*`) rejected |
+| `CSP_CONNECT_SRC_EXTRA` | *(empty)* | Optional validated API/archive origin(s) appended to `connect-src` |
 | `SERVE_STATIC_DIR` | `dist` *(if present)* | Serves compiled frontend SPA assets directly from Fastify (`none` to disable) |
 | `ADAPTER_TIMEOUT_MS` | `5000` | HTTP timeout for external IPFS / Fabric Gateway calls |
 | `FABRIC_GATEWAY_ENABLED` | `false` | Enables `FabricGatewayLedgerAdapter` instead of `LocalPostgresLedgerAdapter` |
@@ -145,6 +156,9 @@ npm test
 
 # Run high-load concurrency & MVCC benchmark suite
 npm run bench
+
+# Idempotently seed synthetic demo parcels, claims, agreements & Layer 5 anchor
+npm run seed:demo
 
 # Production build (Vite frontend dist/ + TypeScript backend dist-server/)
 npm run build
@@ -182,11 +196,13 @@ npm run build
 
 ---
 
-## 9. Cloud / Production Server Deployment
+## 9. Cloud / Production Server & Split Supabase + Vercel Deployment
 
-1. **Provision PostgreSQL 16+ & Set `DATABASE_URL`:** Point `DATABASE_URL` to a managed PostgreSQL instance (`postgres://...`). Migrations (`server/src/db/migrations/001_init.sql`, `002_idempotency_keys.sql`) run automatically at startup.
+1. **Provision Managed PostgreSQL (Supabase) & Set `DATABASE_URL`:**
+   - Provision a PostgreSQL 16/17 project (e.g. Supabase `ap-south-1`), copy the SSL connection string (`postgresql://postgres.<ref>:[YOUR-PASSWORD]@aws-0-<region>.pooler.supabase.com:6543/postgres?sslmode=require` or direct `db.<ref>.supabase.co:5432/postgres?sslmode=require`), and keep `SEED_DEMO_DATA=false` on strict production databases.
+   - Migrations (`001_initial_schema.sql`, `002_idempotency_keys.sql`, `003_lifecycle_and_disputes.sql`, `004_compliance_and_cosign.sql`) run automatically at backend startup (or via Supabase SQL/migrations). Run `npm run seed:demo` **only** against non-production staging/demo databases.
 2. **Configure Off-Chain AES-256-GCM Key & IPFS Pinning:**
-   - Generate and inject a dedicated 64-hex secret `EVIDENCE_ENCRYPTION_KEY_HEX`. Plaintext survey geometry is encrypted with AES-256-GCM + parcel-bound AAD prior to `SHA-256` / `CIDv1` derivation.
+   - Generate and inject a dedicated 64-hex secret `EVIDENCE_ENCRYPTION_KEY_HEX` (never commit real secrets or `.pem`/`.key` files). Plaintext survey geometry is encrypted with AES-256-GCM + parcel-bound AAD prior to `SHA-256` / `CIDv1` derivation.
    - Set `IPFS_API_URL` to your pinned Kubo node or IPFS pinning RPC endpoint (`POST /api/v0/add?pin=true`).
 3. **Hyperledger Fabric Endorsement vs. Idemix Boundary:**
    - Set `FABRIC_GATEWAY_ENABLED=true`, `FABRIC_PEER_ENDPOINT`, `FABRIC_CHANNEL_NAME`, `FABRIC_CHAINCODE_NAME`, `FABRIC_MSP_ID`, and `FABRIC_TLS_CERT_PATH`.
@@ -198,5 +214,16 @@ npm run build
    NODE_ENV=production SERVE_STATIC_DIR=dist HOST=0.0.0.0 PORT=3001 npm start
    ```
    - Place TLS termination / reverse proxy in front of port `3001`.
-   - Wire load-balancer probes to `/healthz` (liveness) and `/readyz` (PostgreSQL + audit hash-chain readiness).
-   - Send `SIGTERM` on rollouts so the active `PgOutboxRelayWorker` batch finishes before closing HTTP and DB connections.
+   - Preserve or forward Fastify's `Content-Security-Policy` header (also mirrored in `vercel.json` for static CDN deploys), which keeps `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`, and `connect-src 'self'` locked down while strictly allowlisting `https://*.tile.openstreetmap.org` and `https://*.basemaps.cartocdn.com` for Leaflet tiles (`img-src` / `connect-src`).
+   - Wire load-balancer probes to `/healthz` (liveness), `/readyz` (PostgreSQL + audit hash-chain readiness), and `/metrics` (JSON or Prometheus exposition).
+5. **Split Cloud Deployment (Vercel Frontend SPA + Hosted Fastify API & Supabase PostgreSQL):**
+   - Deploy the static Vite SPA (`dist/`) to **Vercel** via [vercel.json](vercel.json), setting `VITE_API_BASE_URL` in Vercel Project Environment Variables to your hosted Fastify backend HTTPS URL (or leaving `VITE_API_BASE_URL` blank when using offline browser fallback / same-origin proxy).
+   - Host the compiled Fastify API + `PgOutboxRelayWorker` (`node dist-server/server/src/index.js` or `Dockerfile`) with `DATABASE_URL` pointing to Supabase (`?sslmode=require`), setting `CSP_CONNECT_SRC_EXTRA` on the backend to your Vercel frontend origin and `SERVE_STATIC_DIR=none` if static assets are served exclusively from Vercel.
+   - In the Leaflet Survey Map (`src/ui/components/cadastralMapPanel.ts`), Light Mode loads OpenStreetMap tiles (`LIGHT_OSM_TILE_URL`) and Dark Mode renders dark-styled OpenStreetMap tiles (`DARK_OSM_TILE_URL` + `.cadastral-dark-tile-layer`) with automatic offline coordinate-grid fallback if tile hosts are unreachable.
+
+---
+
+## 10. Benchmark & Security Caveats
+
+- **In-Process PGlite vs. Networked PostgreSQL:** Default CI/local benchmarks (`npm run bench`: `24` sustained parallel transfers, `8`-way MVCC race yielding `1` winner + `7` conflicts, `25` rate-limit burst requests yielding `10` accepted + `15` HTTP `429` drop-offs, `0` duplicate block tx IDs) execute against in-process PGlite; networked Supabase/PostgreSQL latency, connection pooling, and TLS handshakes will increase p50/p95 latencies under concurrent load.
+- **Zero-PII & Key Hygiene:** `.gitignore` excludes `.env`, `.env.local`, `.data/`, `dist/`, `dist-server/`, and `*.pem`/`*.key`. Synthetic demo fixtures never contain real citizen names, government IDs, or statutory property titles.

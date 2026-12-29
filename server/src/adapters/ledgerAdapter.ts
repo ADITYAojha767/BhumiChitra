@@ -96,6 +96,18 @@ export interface ParcelWorldRow {
   readonly survey_cid: string;
   readonly payload_sha256: string;
   readonly lock_state: 'UNLOCKED' | 'STEP_UP_REQUIRED' | 'FROZEN_CONTAINMENT';
+  readonly lifecycle_state?:
+    | 'draft'
+    | 'pending_approval'
+    | 'on_sale'
+    | 'contested_hold'
+    | 'transferred'
+    | 'voided_reversal';
+  readonly contract_id?: string | null;
+  readonly encumbrance_count?: number;
+  readonly collateral_locked?: boolean;
+  readonly lien_holder_did?: string | null;
+  readonly court_order_ref?: string | null;
   readonly updated_at_ms: number;
 }
 
@@ -133,6 +145,14 @@ export interface LedgerClientAdapter {
 
 export const DEFAULT_REQUIRED_ORGS = ['RegistrarOrgMSP', 'SurveyOrgMSP'] as const;
 
+/**
+ * Permissioned Ledger SMR Adapter (`LocalPostgresLedgerAdapter`):
+ * - Models Hyperledger Fabric X.509/MSP endorsement rules strictly separated from
+ *   IDEMIX_MSP unlinkable client presentations (Idemix orgs never endorse chaincode).
+ * - Also preserves clean adapter boundaries if paired alongside a lightweight consortium
+ *   fast-identity profile (e.g., Hyperledger Iroha-style signed account/asset flows) or
+ *   external Layer 5 Merkle anchoring.
+ */
 export class LocalPostgresLedgerAdapter implements LedgerClientAdapter {
   readonly mode = 'local_postgres' as const;
   private readonly pool: DatabasePool;
@@ -316,18 +336,32 @@ export class LocalPostgresLedgerAdapter implements LedgerClientAdapter {
   ): Promise<CommitLedgerResult> {
     const nowMs = params.nowMs ?? Date.now();
 
-    // Re-verify endorsement signatures against stored custody_keys public keys
+    // Fast pre-commit revocation check on submitter signing key before ledger state updates
+    const submitterKeyRes = await client.query<{ status: string }>(
+      'SELECT status FROM custody_keys WHERE key_id = $1',
+      [params.signingKeyId]
+    );
+    const submitterStatus = submitterKeyRes.rows[0]?.status ?? 'MISSING';
+    if (submitterStatus !== 'ACTIVE') {
+      return {
+        committed: false,
+        status: 'MVCC_CONFLICT',
+        detail: `ERR_KEY_REVOKED_OR_EXPIRED: submitter signing key ${params.signingKeyId} is ${submitterStatus} right before commit.`
+      };
+    }
+
+    // Re-verify endorsement signatures and key status against stored custody_keys public keys
     for (const e of params.endorsements) {
-      const keyRes = await client.query<{ public_key_pem: string }>(
-        'SELECT public_key_pem FROM custody_keys WHERE key_id = $1',
+      const keyRes = await client.query<{ public_key_pem: string; status: string }>(
+        'SELECT public_key_pem, status FROM custody_keys WHERE key_id = $1',
         [e.keyId]
       );
       const pem = keyRes.rows[0]?.public_key_pem;
-      if (!pem) {
+      if (!pem || keyRes.rows[0]?.status !== 'ACTIVE') {
         return {
           committed: false,
           status: 'MVCC_CONFLICT',
-          detail: `Endorsement key ${e.keyId} not found at commit time.`
+          detail: `Endorsement key ${e.keyId} revoked or not ACTIVE at commit time (${keyRes.rows[0]?.status ?? 'MISSING'}).`
         };
       }
       const endorsementPayload = {
@@ -364,10 +398,18 @@ export class LocalPostgresLedgerAdapter implements LedgerClientAdapter {
       }
     }
 
-    // Apply WriteSet to parcels
+    // Apply WriteSet to parcels and mark settled parcels as 'transferred' unless held/voided
     await client.query(
       `UPDATE parcels
-       SET version = $1, owner_commitment = $2, survey_cid = $3, payload_sha256 = $4, updated_at_ms = $5
+       SET version = $1,
+           owner_commitment = $2,
+           survey_cid = $3,
+           payload_sha256 = $4,
+           lifecycle_state = CASE
+             WHEN lifecycle_state IN ('contested_hold', 'voided_reversal') THEN lifecycle_state
+             ELSE 'transferred'
+           END,
+           updated_at_ms = $5
        WHERE parcel_id = $6`,
       [
         params.writeSet.nextVersion,

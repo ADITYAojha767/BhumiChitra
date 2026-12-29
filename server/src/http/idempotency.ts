@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sha256Canonical } from '../crypto/realCrypto.js';
 import type { DatabasePool } from '../db/dbPool.js';
+import type { RuntimeTelemetryCounters } from '../telemetry/runtimeCounters.js';
 
 export function extractIdempotencyKey(
   req: FastifyRequest,
@@ -23,7 +24,8 @@ export async function withRouteIdempotency<T extends Record<string, unknown>>(
   reply: FastifyReply,
   route: string,
   idemKey: string | null,
-  exec: () => Promise<{ readonly statusCode: number; readonly body: T }>
+  exec: () => Promise<{ readonly statusCode: number; readonly body: T }>,
+  counters?: RuntimeTelemetryCounters
 ): Promise<T | { readonly error: string }> {
   if (!idemKey) {
     const out = await exec();
@@ -52,11 +54,15 @@ export async function withRouteIdempotency<T extends Record<string, unknown>>(
   const existing = existingRes.rows[0];
   if (existing) {
     if (existing.request_hash !== requestHash) {
+      if (counters) counters.idempotencyConflictsTotal += 1;
+      reply.header('X-Idempotency-Key', idemKey);
       reply.code(409);
       return {
         error: `ERR_IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD: ${idemKey}`
       };
     }
+    if (counters) counters.idempotencyReplaysTotal += 1;
+    reply.header('X-Idempotency-Key', idemKey);
     reply.header('X-Idempotent-Replay', 'true');
     reply.code(Number(existing.status_code));
     return existing.response_json;

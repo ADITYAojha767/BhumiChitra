@@ -1,4 +1,5 @@
 import { hashIdNonce } from '../crypto/hash.js';
+import type { BackpressureMetricsSnapshot } from '../domain/types.js';
 
 export type ActiveUiRole = 'REGISTRAR' | 'BUYER' | 'LENDER' | 'AUDITOR';
 
@@ -20,6 +21,7 @@ export interface BackendStateSnapshot {
   readonly sessions?: readonly Record<string, unknown>[];
   readonly parcels: readonly Record<string, unknown>[];
   readonly deeds: readonly Record<string, unknown>[];
+  readonly disputeClaims?: readonly Record<string, unknown>[];
   readonly offChainEvidence?: readonly Record<string, unknown>[];
   readonly outbox: readonly Record<string, unknown>[];
   readonly blocks: readonly Record<string, unknown>[];
@@ -29,6 +31,7 @@ export interface BackendStateSnapshot {
   readonly anchors: readonly Record<string, unknown>[];
   readonly spentNullifiers: readonly Record<string, unknown>[];
   readonly auditEvents: readonly Record<string, unknown>[];
+  readonly backpressureMetrics?: BackpressureMetricsSnapshot;
   readonly auditChain: {
     readonly valid: boolean;
     readonly eventCount: number;
@@ -321,5 +324,15 @@ export class BhumiChitraBackendClient {
 
   async verifyAuditChain() {
     return this.requestJson<Record<string, unknown>>('/api/audit/verify-chain');
+  }
+
+  async lookupDidAndVc(params: { readonly actorId?: string; readonly parcelId?: string }) {
+    const qs = new URLSearchParams();
+    if (params.actorId) qs.set('actorId', params.actorId);
+    if (params.parcelId) qs.set('parcelId', params.parcelId);
+    const query = qs.toString();
+    return this.requestJson<Record<string, unknown>>(
+      `/api/audit/did-vc-lookup${query ? `?${query}` : ''}`
+    );
   }
 }

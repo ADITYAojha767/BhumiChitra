@@ -56,7 +56,10 @@ import {
   recordThreatAndEnforceContainment
 } from '../zerotrust/trustEngine';
 import {
+  destroyCadastralMap,
+  invalidateCadastralMapSize,
   renderCadastralMapPanel,
+  syncCadastralMapTheme,
   type NewParcelRegistrationInput
 } from './components/cadastralMapPanel';
 import { createInitialForensicFilter } from './components/forensicAuditPanel';
@@ -190,7 +193,10 @@ export async function mountBhumiChitraWorkbench(
   const zkLocal = createInitialZkPanelState();
   zkLocal.selectedRole = activeRole;
   const forensicLocal = createInitialForensicFilter();
-  const backendClient = new BhumiChitraBackendClient();
+  const rawApiBase =
+    (import.meta as { env?: Record<string, string | undefined> }).env
+      ?.VITE_API_BASE_URL ?? '';
+  const backendClient = new BhumiChitraBackendClient(rawApiBase.trim());
   let backendStatusMsg = `Offline Fallback Mode · Archive: ${archiveAdapter.mode}`;
   const playIntro = shouldPlayLaunchIntro();
 
@@ -208,6 +214,10 @@ export async function mountBhumiChitraWorkbench(
         ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`
         : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
     }
+    syncCadastralMapTheme(
+      root.querySelector<HTMLElement>('[data-view-panel="records"]'),
+      theme
+    );
   };
 
   root.innerHTML = `
@@ -257,6 +267,11 @@ export async function mountBhumiChitraWorkbench(
           <button type="button" class="icon-theme-btn" id="theme-toggle-btn" data-testid="theme-toggle-btn" aria-pressed="false" aria-label="Switch to dark theme" title="Switch to dark theme"></button>
         </div>
       </header>
+
+      <div class="prototype-banner" role="note" data-testid="prototype-demo-banner">
+        <span class="prototype-banner-pill">PROTOTYPE</span>
+        <span>Non-statutory demonstration registry · Synthetic plots &amp; proofs only — not an official government title deed.</span>
+      </div>
 
       <div id="workbench-action-banner" class="action-banner" data-testid="action-banner" hidden>
         <span data-testid="action-banner-text"></span>
@@ -628,6 +643,9 @@ export async function mountBhumiChitraWorkbench(
         if (viewChanged) {
           retriggerClass(panel.querySelector('h2'), 'is-text-updated');
         }
+        if (view === 'records' && typeof globalThis.requestAnimationFrame === 'function') {
+          globalThis.requestAnimationFrame(() => invalidateCadastralMapSize(viewEls.records));
+        }
       } else {
         panel.removeAttribute('tabindex');
       }
@@ -854,6 +872,7 @@ export async function mountBhumiChitraWorkbench(
         activeRole,
         parcelAttributes,
         liveConnected: liveMode,
+        theme,
         onRegisterParcel: handleRegisterParcelLive
       }
     );
@@ -956,6 +975,7 @@ export async function mountBhumiChitraWorkbench(
       filterState: forensicLocal,
       recentPdpDecisions,
       recentAlibis,
+      backpressureMetrics: lastSnapshot?.backpressureMetrics,
       liveOps: liveMode
         ? {
             onStepUp: async () => {
@@ -1810,6 +1830,7 @@ export async function mountBhumiChitraWorkbench(
       destroyed = true;
       clearSettlementTimer();
       clearIntroTimers();
+      destroyCadastralMap(viewEls.records);
       root.removeEventListener('click', handleRootClick);
       navListEl.removeEventListener('keydown', handleNavKeyDown);
       if (unsubscribe) {

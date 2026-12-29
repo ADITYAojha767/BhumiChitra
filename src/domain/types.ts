@@ -86,6 +86,62 @@ export interface VerifiableCredential {
   readonly revoked: boolean;
 }
 
+export type EvidenceAttachmentKind =
+  | 'SURVEY_PLOT'
+  | 'DEED_ATTACHMENT'
+  | 'DISASTER_INSPECTION';
+
+export type ParcelLifecycleState =
+  | 'draft'
+  | 'pending_approval'
+  | 'on_sale'
+  | 'contested_hold'
+  | 'transferred'
+  | 'voided_reversal';
+
+export type DisputeClaimType =
+  | 'BOUNDARY_DISPUTE'
+  | 'LIEN_CLAIM'
+  | 'TITLE_CONTEST'
+  | 'INSPECTION_DAMAGE_CLAIM';
+
+export type DisputeClaimStage =
+  | 'PRESENTED'
+  | 'PROCESSING'
+  | 'HANDLED'
+  | 'CANCELED';
+
+export type DisputeClaimStatus =
+  | 'OPEN'
+  | 'UNDER_REVIEW'
+  | 'RESOLVED'
+  | 'VOIDED';
+
+export interface DisputeClaimRecord {
+  readonly claimId: string;
+  readonly parcelId: string;
+  readonly contractId: string;
+  readonly claimType: DisputeClaimType;
+  readonly evidenceCid: string;
+  readonly evidenceDigest: string;
+  readonly signedTimestampMs: number;
+  readonly actorId: string;
+  readonly actorSignature: string;
+  readonly status: DisputeClaimStatus;
+  readonly claimStage?: DisputeClaimStage;
+  readonly createdAtTick: number;
+}
+
+export interface BackpressureMetricsSnapshot {
+  readonly rateLimitRejectionsTotal: number;
+  readonly pdpThrottledTotal: number;
+  readonly idempotencyReplaysTotal: number;
+  readonly idempotencyConflictsTotal: number;
+  readonly outboxDepthTotal: number;
+  readonly retryBackoffTotal: number;
+  readonly mvccConflictsTotal: number;
+}
+
 export interface OffChainEvidenceRecord {
   readonly evidenceCid: string;
   readonly sha256: string;
@@ -94,6 +150,10 @@ export interface OffChainEvidenceRecord {
   readonly parcelAreaSqm: number;
   readonly deedTitleDigest: string;
   readonly payloadJson: string;
+  readonly attachmentKind?: EvidenceAttachmentKind;
+  readonly pinned?: boolean;
+  readonly pinService?: string;
+  readonly gcProtected?: boolean;
   readonly tampered: boolean;
   readonly storedAtTick: number;
 }
@@ -292,6 +352,12 @@ export interface FabricParcelState {
   readonly evidenceCid: string;
   readonly lastTxId: string;
   readonly lastBlockNumber: number;
+  readonly lifecycleState?: ParcelLifecycleState;
+  readonly contractId?: string;
+  readonly encumbranceCount?: number;
+  readonly collateralLocked?: boolean;
+  readonly lienHolderDid?: string;
+  readonly courtOrderRef?: string;
   readonly updatedAtTick: number;
 }
 

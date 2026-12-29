@@ -8,6 +8,11 @@ import type {
   CustodyRole,
   DisclosureAttributeKey,
   DisclosureRole,
+  DisputeClaimRecord,
+  DisputeClaimStage,
+  DisputeClaimStatus,
+  DisputeClaimType,
+  EvidenceAttachmentKind,
   ExternalMerkleAnchor,
   FabricBlock,
   FabricParcelState,
@@ -19,6 +24,7 @@ import type {
   OutboxStatus,
   ParcelCommitmentRecord,
   ParcelDeedAttributes,
+  ParcelLifecycleState,
   ParcelLockState,
   ParcelRiskProfile,
   RiskContribution,
@@ -151,6 +157,12 @@ export function mapBackendSnapshotToWorkbenchState(
       parcelAreaSqm: asNum(r.parcel_area_sqm),
       deedTitleDigest: String(r.deed_title_digest),
       payloadJson,
+      attachmentKind: (r.attachment_kind
+        ? String(r.attachment_kind)
+        : 'SURVEY_PLOT') as EvidenceAttachmentKind,
+      pinned: r.pinned !== undefined ? Boolean(r.pinned) : true,
+      pinService: r.pin_service ? String(r.pin_service) : 'local_pin_guard',
+      gcProtected: r.gc_protected !== undefined ? Boolean(r.gc_protected) : true,
       tampered: Boolean(r.tampered),
       storedAtTick: asNum(r.stored_at_ms)
     };
@@ -214,6 +226,12 @@ export function mapBackendSnapshotToWorkbenchState(
       evidenceCid: String(p.survey_cid),
       lastTxId: blkRef.txId,
       lastBlockNumber: blkRef.blockNumber,
+      lifecycleState: String(p.lifecycle_state ?? 'on_sale') as ParcelLifecycleState,
+      ...(p.contract_id ? { contractId: String(p.contract_id) } : {}),
+      encumbranceCount: asNum(p.encumbrance_count, 0),
+      collateralLocked: Boolean(p.collateral_locked),
+      ...(p.lien_holder_did ? { lienHolderDid: String(p.lien_holder_did) } : {}),
+      ...(p.court_order_ref ? { courtOrderRef: String(p.court_order_ref) } : {}),
       updatedAtTick: asNum(p.updated_at_ms)
     };
     parcelLockStates[parcelId] = String(p.lock_state ?? 'UNLOCKED') as ParcelLockState;
@@ -486,6 +504,25 @@ export function mapBackendSnapshotToWorkbenchState(
     };
   };
 
+  const disputeClaims: Record<string, DisputeClaimRecord> = {};
+  for (const c of snap.disputeClaims ?? []) {
+    const claimId = String(c.claim_id);
+    disputeClaims[claimId] = {
+      claimId,
+      parcelId: String(c.parcel_id),
+      contractId: String(c.contract_id),
+      claimType: String(c.claim_type) as DisputeClaimType,
+      evidenceCid: String(c.evidence_cid),
+      evidenceDigest: String(c.evidence_digest),
+      signedTimestampMs: asNum(c.signed_timestamp_ms),
+      actorId: String(c.actor_id),
+      actorSignature: String(c.actor_signature),
+      status: String(c.status ?? 'OPEN') as DisputeClaimStatus,
+      claimStage: (c.claim_stage ? String(c.claim_stage) : 'PRESENTED') as DisputeClaimStage,
+      createdAtTick: asNum(c.created_at_ms)
+    };
+  }
+
   const lastEv = sortedAudit[sortedAudit.length - 1];
 
   const state: WorkbenchState = {
@@ -506,7 +543,8 @@ export function mapBackendSnapshotToWorkbenchState(
     outboxByIdempotencyKey,
     fabricWorldState,
     fabricBlocks,
-    layer5Anchors
+    layer5Anchors,
+    disputeClaims
   };
 
   const custodianA = Object.values(custodyKeys).find((k) => k.custodyRole === 'CUSTODIAN_A');

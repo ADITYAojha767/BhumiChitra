@@ -1,4 +1,5 @@
 import type { DatabasePool } from '../db/dbPool.js';
+import type { RuntimeTelemetryCounters } from './runtimeCounters.js';
 
 export interface ServerMetricsSnapshot {
   readonly uptimeSeconds: number;
@@ -13,11 +14,16 @@ export interface ServerMetricsSnapshot {
   readonly deadLetterTotal: number;
   readonly outboxDepthTotal: number;
   readonly outboxDepthByStatus: Readonly<Record<string, number>>;
+  readonly rateLimitRejectionsTotal: number;
+  readonly pdpThrottledTotal: number;
+  readonly idempotencyReplaysTotal: number;
+  readonly idempotencyConflictsTotal: number;
 }
 
 export async function collectServerMetrics(
   pool: DatabasePool,
-  startedAtMs: number
+  startedAtMs: number,
+  counters?: RuntimeTelemetryCounters
 ): Promise<ServerMetricsSnapshot> {
   const [
     parcelsRes,
@@ -67,7 +73,11 @@ export async function collectServerMetrics(
     mvccConflictsTotal: outboxDepthByStatus.MVCC_CONFLICT ?? 0,
     deadLetterTotal: outboxDepthByStatus.DEAD_LETTER ?? 0,
     outboxDepthTotal,
-    outboxDepthByStatus
+    outboxDepthByStatus,
+    rateLimitRejectionsTotal: counters?.rateLimitRejectionsTotal ?? 0,
+    pdpThrottledTotal: counters?.pdpThrottledTotal ?? 0,
+    idempotencyReplaysTotal: counters?.idempotencyReplaysTotal ?? 0,
+    idempotencyConflictsTotal: counters?.idempotencyConflictsTotal ?? 0
   };
 }
 
@@ -96,7 +106,19 @@ export function formatPrometheusMetrics(m: ServerMetricsSnapshot): string {
     `bhumi_chitra_dead_letters_total ${m.deadLetterTotal}`,
     '# HELP bhumi_chitra_containment_holds_total Parcels currently in FROZEN_CONTAINMENT',
     '# TYPE bhumi_chitra_containment_holds_total gauge',
-    `bhumi_chitra_containment_holds_total ${m.containmentHoldsTotal}`
+    `bhumi_chitra_containment_holds_total ${m.containmentHoldsTotal}`,
+    '# HELP bhumi_chitra_rate_limit_rejections_total HTTP 429 rate-limit rejections',
+    '# TYPE bhumi_chitra_rate_limit_rejections_total counter',
+    `bhumi_chitra_rate_limit_rejections_total ${m.rateLimitRejectionsTotal}`,
+    '# HELP bhumi_chitra_pdp_throttled_total Zero Trust PDP session cooldown throttles under containment',
+    '# TYPE bhumi_chitra_pdp_throttled_total counter',
+    `bhumi_chitra_pdp_throttled_total ${m.pdpThrottledTotal}`,
+    '# HELP bhumi_chitra_idempotency_replays_total Cached Idempotency-Key replays served',
+    '# TYPE bhumi_chitra_idempotency_replays_total counter',
+    `bhumi_chitra_idempotency_replays_total ${m.idempotencyReplaysTotal}`,
+    '# HELP bhumi_chitra_idempotency_conflicts_total HTTP 409 idempotency key mismatch rejections',
+    '# TYPE bhumi_chitra_idempotency_conflicts_total counter',
+    `bhumi_chitra_idempotency_conflicts_total ${m.idempotencyConflictsTotal}`
   ];
   for (const [status, count] of Object.entries(m.outboxDepthByStatus)) {
     lines.push(

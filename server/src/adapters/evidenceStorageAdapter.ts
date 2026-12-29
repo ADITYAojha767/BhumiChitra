@@ -30,6 +30,11 @@ export class IpfsAdapterError extends Error {
   }
 }
 
+export type EvidenceAttachmentKind =
+  | 'SURVEY_PLOT'
+  | 'DEED_ATTACHMENT'
+  | 'DISASTER_INSPECTION';
+
 export interface StoredEvidence {
   readonly evidenceCid: string;
   readonly sha256: string;
@@ -38,9 +43,23 @@ export interface StoredEvidence {
   readonly parcelAreaSqm: number;
   readonly deedTitleDigest: string;
   readonly payloadJson: string;
+  readonly attachmentKind: EvidenceAttachmentKind;
+  readonly pinned: boolean;
+  readonly pinService: string;
+  readonly pinExpiresAtMs: number | null;
+  readonly gcProtected: boolean;
   readonly encrypted: boolean;
   readonly tampered: boolean;
   readonly storedAtMs: number;
+}
+
+export interface PinGcGuardResult {
+  readonly evidenceCid: string;
+  readonly safeToPurge: boolean;
+  readonly gcProtected: boolean;
+  readonly pinned: boolean;
+  readonly blockedBy: readonly string[];
+  readonly detail: string;
 }
 
 export interface EvidenceVerificationResult {
@@ -58,6 +77,7 @@ export interface DecryptedEvidencePayload {
   readonly surveyBoundaryHash: string;
   readonly parcelAreaSqm: number;
   readonly deedTitleDigest: string;
+  readonly attachmentKind?: EvidenceAttachmentKind;
   readonly surveyBoundaryGeoJson: unknown;
   readonly deedTitleText: string;
 }
@@ -69,11 +89,15 @@ export interface EvidenceStorageAdapter {
     readonly surveyBoundaryGeoJson: unknown;
     readonly parcelAreaSqm: number;
     readonly deedTitleText: string;
+    readonly attachmentKind?: EvidenceAttachmentKind;
+    readonly pinExpiresAtMs?: number | null;
+    readonly gcProtected?: boolean;
     readonly nowMs?: number;
   }): Promise<StoredEvidence>;
   getEvidence(evidenceCid: string): Promise<StoredEvidence | null>;
   getDecryptedEvidence(evidenceCid: string): Promise<DecryptedEvidencePayload>;
   verifyEvidence(evidenceCid: string): Promise<EvidenceVerificationResult>;
+  guardGarbageCollection(evidenceCid: string): Promise<PinGcGuardResult>;
   simulateTamper(evidenceCid: string, forgedContent: string): Promise<void>;
 }
 
@@ -114,8 +138,17 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
     readonly surveyBoundaryGeoJson: unknown;
     readonly parcelAreaSqm: number;
     readonly deedTitleText: string;
+    readonly attachmentKind?: EvidenceAttachmentKind;
+    readonly pinService?: string;
+    readonly pinExpiresAtMs?: number | null;
+    readonly gcProtected?: boolean;
     readonly nowMs?: number;
   }): Promise<StoredEvidence> {
+    const attachmentKind: EvidenceAttachmentKind =
+      input.attachmentKind ?? 'SURVEY_PLOT';
+    const pinService = input.pinService ?? 'local_pin_guard';
+    const pinExpiresAtMs = input.pinExpiresAtMs ?? null;
+    const gcProtected = input.gcProtected ?? true;
     const surveyBoundaryHash = sha256Canonical(input.surveyBoundaryGeoJson);
     const deedTitleDigest = sha256Hex(input.deedTitleText);
     const plaintextObj: DecryptedEvidencePayload = {
@@ -123,6 +156,7 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
       surveyBoundaryHash,
       parcelAreaSqm: input.parcelAreaSqm,
       deedTitleDigest,
+      attachmentKind,
       surveyBoundaryGeoJson: input.surveyBoundaryGeoJson,
       deedTitleText: input.deedTitleText
     };
@@ -142,8 +176,8 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
     await this.pool.withTransaction(async (client) => {
       await client.query(
         `INSERT INTO offchain_evidence
-          (evidence_cid, sha256, parcel_id, survey_boundary_hash, parcel_area_sqm, deed_title_digest, payload_json, tampered, stored_at_ms)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8)
+          (evidence_cid, sha256, parcel_id, survey_boundary_hash, parcel_area_sqm, deed_title_digest, payload_json, attachment_kind, pinned, pin_service, pin_expires_at_ms, gc_protected, tampered, stored_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10, $11, FALSE, $12)
          ON CONFLICT (evidence_cid) DO NOTHING`,
         [
           evidenceCid,
@@ -153,6 +187,10 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
           input.parcelAreaSqm,
           deedTitleDigest,
           encryptedPayloadJson,
+          attachmentKind,
+          pinService,
+          pinExpiresAtMs,
+          gcProtected,
           nowMs
         ]
       );
@@ -165,6 +203,10 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
           evidenceCid,
           sha256,
           surveyBoundaryHash,
+          attachmentKind,
+          pinned: true,
+          pinService,
+          gcProtected,
           encryptionAlg: envelope.alg,
           keyId: envelope.keyId
         },
@@ -180,6 +222,11 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
       parcelAreaSqm: input.parcelAreaSqm,
       deedTitleDigest,
       payloadJson: encryptedPayloadJson,
+      attachmentKind,
+      pinned: true,
+      pinService,
+      pinExpiresAtMs,
+      gcProtected,
       encrypted: true,
       tampered: false,
       storedAtMs: nowMs
@@ -195,6 +242,11 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
       parcel_area_sqm: number;
       deed_title_digest: string;
       payload_json: string;
+      attachment_kind?: EvidenceAttachmentKind;
+      pinned?: boolean;
+      pin_service?: string;
+      pin_expires_at_ms?: string | number | null;
+      gc_protected?: boolean;
       tampered: boolean;
       stored_at_ms: string | number;
     }>('SELECT * FROM offchain_evidence WHERE evidence_cid = $1', [evidenceCid]);
@@ -209,9 +261,115 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
       parcelAreaSqm: Number(row.parcel_area_sqm),
       deedTitleDigest: row.deed_title_digest,
       payloadJson: row.payload_json,
+      attachmentKind: row.attachment_kind ?? 'SURVEY_PLOT',
+      pinned: row.pinned ?? true,
+      pinService: row.pin_service ?? 'local_pin_guard',
+      pinExpiresAtMs:
+        row.pin_expires_at_ms !== null && row.pin_expires_at_ms !== undefined
+          ? Number(row.pin_expires_at_ms)
+          : null,
+      gcProtected: row.gc_protected ?? true,
       encrypted: true,
       tampered: Boolean(row.tampered),
       storedAtMs: Number(row.stored_at_ms)
+    };
+  }
+
+  async guardGarbageCollection(evidenceCid: string): Promise<PinGcGuardResult> {
+    const record = await this.getEvidence(evidenceCid);
+    if (!record) {
+      return {
+        evidenceCid,
+        safeToPurge: true,
+        gcProtected: false,
+        pinned: false,
+        blockedBy: [],
+        detail: `Evidence ${evidenceCid} does not exist in offchain_evidence.`
+      };
+    }
+
+    const blockedBy: string[] = [];
+    if (record.gcProtected) {
+      blockedBy.push('gc_protected_flag');
+    }
+
+    const [parcelRefs, deedRefs, claimRefs, blockRows, anchorRows] = await Promise.all([
+      this.pool.query<{ parcel_id: string }>(
+        'SELECT parcel_id FROM parcels WHERE survey_cid = $1',
+        [evidenceCid]
+      ),
+      this.pool.query<{ deed_id: string }>(
+        'SELECT deed_id FROM deeds WHERE evidence_cid = $1',
+        [evidenceCid]
+      ),
+      this.pool.query<{ claim_id: string }>(
+        'SELECT claim_id FROM dispute_claims WHERE evidence_cid = $1',
+        [evidenceCid]
+      ),
+      this.pool.query<{ block_number: number; transactions: unknown }>(
+        'SELECT block_number, transactions FROM fabric_blocks'
+      ),
+      this.pool.query<{ anchor_id: string; from_block_number: number; to_block_number: number }>(
+        'SELECT anchor_id, from_block_number, to_block_number FROM merkle_anchors'
+      )
+    ]);
+
+    for (const p of parcelRefs.rows) {
+      blockedBy.push(`parcel:${p.parcel_id}`);
+    }
+    for (const d of deedRefs.rows) {
+      blockedBy.push(`deed:${d.deed_id}`);
+    }
+    for (const c of claimRefs.rows) {
+      blockedBy.push(`claim:${c.claim_id}`);
+    }
+
+    for (const blk of blockRows.rows) {
+      const txs = (
+        typeof blk.transactions === 'string'
+          ? JSON.parse(blk.transactions)
+          : blk.transactions
+      ) as { writeSet?: { evidenceCid?: string } }[];
+      const referencesCid = Array.isArray(txs)
+        ? txs.some((t) => t.writeSet?.evidenceCid === evidenceCid)
+        : false;
+      if (referencesCid) {
+        const bNum = Number(blk.block_number);
+        const matchingAnchor = anchorRows.rows.find(
+          (a) =>
+            bNum >= Number(a.from_block_number) &&
+            bNum <= Number(a.to_block_number)
+        );
+        blockedBy.push(
+          matchingAnchor
+            ? `merkle_anchor:${matchingAnchor.anchor_id}:block#${bNum}`
+            : `fabric_block#${bNum}`
+        );
+      }
+    }
+
+    const safeToPurge = blockedBy.length === 0;
+    if (!safeToPurge) {
+      await this.pool.withTransaction(async (client) => {
+        await appendAuditEvent(client, {
+          logicalTick: Date.now(),
+          layer: 'L1_CLIENT_EDGE',
+          eventType: 'EVIDENCE_GC_GUARD_BLOCKED',
+          parcelId: record.parcelId,
+          payload: { evidenceCid, blockedBy }
+        });
+      });
+    }
+
+    return {
+      evidenceCid,
+      safeToPurge,
+      gcProtected: record.gcProtected,
+      pinned: record.pinned,
+      blockedBy,
+      detail: safeToPurge
+        ? `No active parcel, deed, claim, or Merkle anchor references found for ${evidenceCid}.`
+        : `GC purge blocked: protected by ${blockedBy.join(', ')}.`
     };
   }
 
@@ -374,9 +532,15 @@ export class IpfsHttpEvidenceAdapter implements EvidenceStorageAdapter {
     readonly surveyBoundaryGeoJson: unknown;
     readonly parcelAreaSqm: number;
     readonly deedTitleText: string;
+    readonly attachmentKind?: EvidenceAttachmentKind;
+    readonly pinExpiresAtMs?: number | null;
+    readonly gcProtected?: boolean;
     readonly nowMs?: number;
   }): Promise<StoredEvidence> {
-    const encryptedLocal = await this.cas.putEvidence(input);
+    const encryptedLocal = await this.cas.putEvidence({
+      ...input,
+      pinService: 'ipfs_kubo_pin'
+    });
     const form = new FormData();
     form.append(
       'file',
@@ -443,6 +607,10 @@ export class IpfsHttpEvidenceAdapter implements EvidenceStorageAdapter {
 
   async verifyEvidence(evidenceCid: string): Promise<EvidenceVerificationResult> {
     return this.cas.verifyEvidence(evidenceCid);
+  }
+
+  async guardGarbageCollection(evidenceCid: string): Promise<PinGcGuardResult> {
+    return this.cas.guardGarbageCollection(evidenceCid);
   }
 
   async simulateTamper(evidenceCid: string, forgedContent: string): Promise<void> {

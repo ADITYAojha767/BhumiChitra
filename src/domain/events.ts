@@ -6,6 +6,9 @@ import type {
   DidDocument,
   DisclosureAttributeKey,
   DisclosureRole,
+  DisputeClaimRecord,
+  DisputeClaimStage,
+  DisputeClaimStatus,
   ExternalMerkleAnchor,
   FabricBlock,
   FabricEndorsement,
@@ -15,6 +18,7 @@ import type {
   MspIdentityType,
   OffChainEvidenceRecord,
   ParcelCommitmentRecord,
+  ParcelLifecycleState,
   PdpDecision,
   RiskContribution,
   SessionChallenge,
@@ -328,6 +332,57 @@ export type DomainEventPayload =
       readonly type: 'LAYER5_ALIBI_PROOF_CHECKED';
       readonly layer: 'L5_MERKLE_ANCHOR';
       readonly result: AlibiVerificationResult;
+    }
+  | {
+      readonly type: 'PARCEL_LIFECYCLE_TRANSITIONED';
+      readonly layer: 'L3_FABRIC_SMR';
+      readonly parcelId: string;
+      readonly fromState: ParcelLifecycleState;
+      readonly toState: ParcelLifecycleState;
+      readonly contractId?: string;
+      readonly actorId: string;
+      readonly reason: string;
+      readonly actorSignatureDigest?: string;
+    }
+  | {
+      readonly type: 'DISPUTE_CLAIM_FILED';
+      readonly layer: 'L2_ZERO_TRUST_OUTBOX';
+      readonly claim: DisputeClaimRecord;
+    }
+  | {
+      readonly type: 'DISPUTE_CLAIM_RESOLVED';
+      readonly layer: 'L3_FABRIC_SMR';
+      readonly claimId: string;
+      readonly parcelId: string;
+      readonly nextStatus: DisputeClaimStatus;
+      readonly actorId: string;
+      readonly reason: string;
+    }
+  | {
+      readonly type: 'VOIDED_BY_COURT_ORDER';
+      readonly layer: 'L3_FABRIC_SMR';
+      readonly parcelId: string;
+      readonly courtOrderRef: string;
+      readonly actorId: string;
+      readonly reason: string;
+    }
+  | {
+      readonly type: 'DISPUTE_CLAIM_STAGE_TRANSITIONED';
+      readonly layer: 'L2_ZERO_TRUST_OUTBOX';
+      readonly claimId: string;
+      readonly parcelId: string;
+      readonly fromStage: DisputeClaimStage;
+      readonly toStage: DisputeClaimStage;
+      readonly actorId: string;
+    }
+  | {
+      readonly type: 'PARCEL_LIEN_UPDATED';
+      readonly layer: 'L3_FABRIC_SMR';
+      readonly parcelId: string;
+      readonly encumbranceCount: number;
+      readonly collateralLocked: boolean;
+      readonly lienHolderDid?: string;
+      readonly reason: string;
     };
 
 export type DomainEvent = DomainEventPayload & {
