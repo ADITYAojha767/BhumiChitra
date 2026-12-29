@@ -68,6 +68,33 @@ export function buildContentSecurityPolicy(config: ServerConfig): string {
   ].join('; ');
 }
 
+const STATIC_ALLOWED_CORS_ORIGINS = new Set([
+  'https://bhumi-chitra.vercel.app',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173'
+]);
+
+const BHUMI_CHITRA_VERCEL_PREVIEW_RE =
+  /^https:\/\/bhumi-chitra(-[a-z0-9-]+)?\.vercel\.app$/i;
+const ANY_VERCEL_PREVIEW_RE = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i;
+
+export function isAllowedCorsOrigin(
+  origin: string | undefined,
+  config: ServerConfig
+): boolean {
+  if (!origin) return true;
+  const normalized = origin.trim().replace(/\/+$/, '');
+  if (!normalized) return true;
+  if (STATIC_ALLOWED_CORS_ORIGINS.has(normalized)) return true;
+  if (BHUMI_CHITRA_VERCEL_PREVIEW_RE.test(normalized)) return true;
+  if (config.allowAllVercelPreviews && ANY_VERCEL_PREVIEW_RE.test(normalized)) {
+    return true;
+  }
+  return config.corsAllowedOrigins.includes(normalized);
+}
+
 export async function buildServer(opts?: {
   readonly config?: ServerConfig;
   readonly pool?: DatabasePool;
@@ -124,26 +151,73 @@ export async function buildServer(opts?: {
       return randomUUID();
     }
   });
-  await app.register(cors, { origin: true });
 
-  // Security headers, locked-down CSP (Leaflet OSM/CARTO tile allowlist), and X-Request-Id
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      cb(null, isAllowedCorsOrigin(origin, config));
+    },
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Idempotency-Key',
+      'X-Idempotency-Key',
+      'X-Request-Id',
+      'X-Bhumi-Role'
+    ],
+    exposedHeaders: [
+      'X-Request-Id',
+      'X-Idempotency-Key',
+      'X-Idempotent-Replay',
+      'X-RateLimit-Limit',
+      'X-RateLimit-Remaining',
+      'Retry-After'
+    ],
+    credentials: true,
+    strictPreflight: false,
+    preflightContinue: false,
+    optionsSuccessStatus: 204
+  });
+
+  // Security headers, locked-down CSP (Leaflet OSM/CARTO tile allowlist), no-store API cache, and X-Request-Id
   const cspHeader = buildContentSecurityPolicy(config);
   app.addHook('onSend', async (req, reply) => {
+    const urlPath = (req.url || '/').split('?')[0] || '/';
+    const isApiOrProbe =
+      urlPath.startsWith('/api/') ||
+      urlPath === '/api' ||
+      urlPath === '/healthz' ||
+      urlPath === '/readyz' ||
+      urlPath === '/metrics';
+
     reply.header('X-Request-Id', req.id);
     reply.header('Content-Security-Policy', cspHeader);
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
     reply.header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
-    reply.header('Cross-Origin-Resource-Policy', 'same-origin');
+    reply.header(
+      'Cross-Origin-Resource-Policy',
+      isApiOrProbe ? 'cross-origin' : 'same-origin'
+    );
+    if (isApiOrProbe) {
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      reply.header('Pragma', 'no-cache');
+      reply.header('Vary', 'Origin');
+    }
   });
 
-  // Per-IP / route sliding-window rate limiter (bypasses health/ready/metrics probes)
+  // Per-IP / route sliding-window rate limiter (bypasses preflight OPTIONS & health/ready/metrics probes)
   const counters = createRuntimeCounters();
   const rateWindows = new Map<string, { count: number; resetAtMs: number }>();
   app.addHook('onRequest', async (req, reply) => {
     const urlPath = (req.url || '/').split('?')[0] || '/';
-    if (urlPath === '/healthz' || urlPath === '/readyz' || urlPath === '/metrics') {
+    if (
+      req.method === 'OPTIONS' ||
+      urlPath === '/healthz' ||
+      urlPath === '/readyz' ||
+      urlPath === '/metrics'
+    ) {
       return;
     }
     const now = Date.now();

@@ -30,6 +30,8 @@ export interface ServerConfig {
   readonly logRequests: boolean;
   readonly cspTileOrigins: readonly string[];
   readonly cspConnectSrcExtra: readonly string[];
+  readonly corsAllowedOrigins: readonly string[];
+  readonly allowAllVercelPreviews: boolean;
   readonly evidenceEncryptionKeyHex: string;
   readonly evidenceEncryptionKeySource: 'env' | 'non_prod_local_dev_fallback';
   readonly adapterTimeoutMs: number;
@@ -84,6 +86,14 @@ function parseCspOrigins(
     }
   }
   return tokens;
+}
+
+function parseCsvOrigins(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
 }
 
 export function loadServerConfig(
@@ -162,6 +172,14 @@ export function loadServerConfig(
     'CSP_CONNECT_SRC_EXTRA'
   );
 
+  const corsAllowedOrigins = Array.from(
+    new Set([
+      ...parseCsvOrigins(env.CORS_ORIGIN),
+      ...parseCsvOrigins(env.ALLOWED_ORIGINS)
+    ])
+  );
+  const allowAllVercelPreviews = env.ALLOW_ALL_VERCEL_PREVIEWS === 'true';
+
   const rawStaticDir = env.SERVE_STATIC_DIR?.trim();
   let serveStaticDir: string | null = null;
   if (rawStaticDir === 'none' || rawStaticDir === 'false') {
@@ -188,6 +206,8 @@ export function loadServerConfig(
     logRequests: env.LOG_REQUESTS === 'true',
     cspTileOrigins,
     cspConnectSrcExtra,
+    corsAllowedOrigins,
+    allowAllVercelPreviews,
     evidenceEncryptionKeyHex,
     evidenceEncryptionKeySource: envKeyHex
       ? 'env'

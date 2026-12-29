@@ -47,24 +47,60 @@ export async function computeClientHashIdNonce(
   return hashIdNonce(actorId, nonce);
 }
 
+export function normalizeApiBaseUrl(raw?: string): string {
+  const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  return `https://${trimmed}`;
+}
+
 export class BhumiChitraBackendClient {
   private readonly baseUrl: string;
 
   constructor(baseUrl = '') {
-    this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.baseUrl = normalizeApiBaseUrl(baseUrl);
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
   }
 
   private async requestJson<T>(
     path: string,
     init?: RequestInit
-  ): Promise<{ readonly status: number; readonly data: T }> {
+  ): Promise<{ readonly ok: boolean; readonly status: number; readonly data: T }> {
+    const mergedHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(init?.headers instanceof Headers
+        ? Object.fromEntries(init.headers.entries())
+        : Array.isArray(init?.headers)
+          ? Object.fromEntries(init.headers)
+          : (init?.headers as Record<string, string> | undefined))
+    };
+
     const res = await fetch(`${this.baseUrl}${path}`, {
-      headers: { 'Content-Type': 'application/json' },
-      ...init
+      ...init,
+      cache: 'no-store',
+      headers: mergedHeaders
     });
+
     const text = await res.text();
-    const data = (text ? JSON.parse(text) : {}) as T;
-    return { status: res.status, data };
+    let data: unknown = {};
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Error(
+          `Invalid JSON response from backend (${res.status}) on ${path}`
+        );
+      }
+    }
+    return { ok: res.ok, status: res.status, data: data as T };
   }
 
   async getHealth(): Promise<{
@@ -72,12 +108,12 @@ export class BhumiChitraBackendClient {
     readonly dbEngine: string;
     readonly auditChainValid: boolean;
   }> {
-    const { status, data } = await this.requestJson<{
+    const { ok, status, data } = await this.requestJson<{
       ok: boolean;
       dbEngine: string;
       auditChainValid: boolean;
     }>('/api/health');
-    if (status >= 400 || !data.ok) {
+    if (!ok || status >= 400 || !data || data.ok !== true) {
       throw new Error(`Backend health check failed (${status})`);
     }
     return data;
@@ -85,11 +121,19 @@ export class BhumiChitraBackendClient {
 
   async getState(role?: ActiveUiRole): Promise<BackendStateSnapshot> {
     const query = role ? `?role=${encodeURIComponent(role)}` : '';
-    const { status, data } = await this.requestJson<BackendStateSnapshot>(
+    const { ok, status, data } = await this.requestJson<BackendStateSnapshot>(
       `/api/state${query}`
     );
-    if (status >= 400) {
-      throw new Error(`Failed to fetch backend state (${status})`);
+    if (
+      !ok ||
+      status >= 400 ||
+      !data ||
+      typeof data !== 'object' ||
+      !Array.isArray(data.parcels) ||
+      !data.auditChain ||
+      typeof data.auditChain !== 'object'
+    ) {
+      throw new Error(`Failed to fetch valid backend state (${status})`);
     }
     return data;
   }

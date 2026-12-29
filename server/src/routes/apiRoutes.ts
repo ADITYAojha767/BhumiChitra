@@ -135,7 +135,9 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return metrics;
   });
 
-  app.get('/api/health', async () => {
+  app.get('/api/health', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    reply.header('Pragma', 'no-cache');
     const chain = await verifyAuditEventChain(pool);
     return {
       ok: true,
@@ -189,7 +191,9 @@ function resolveStateRole(
 
   app.get<{
     Querystring: { readonly role?: string; readonly readOnly?: string };
-  }>('/api/state', async (req) => {
+  }>('/api/state', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    reply.header('Pragma', 'no-cache');
     const activeViewRole = resolveStateRole(
       req.query.role ?? req.headers['x-bhumi-role'],
       req.query.readOnly
