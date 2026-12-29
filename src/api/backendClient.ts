@@ -83,8 +83,11 @@ export class BhumiChitraBackendClient {
     return data;
   }
 
-  async getState(): Promise<BackendStateSnapshot> {
-    const { status, data } = await this.requestJson<BackendStateSnapshot>('/api/state');
+  async getState(role?: ActiveUiRole): Promise<BackendStateSnapshot> {
+    const query = role ? `?role=${encodeURIComponent(role)}` : '';
+    const { status, data } = await this.requestJson<BackendStateSnapshot>(
+      `/api/state${query}`
+    );
     if (status >= 400) {
       throw new Error(`Failed to fetch backend state (${status})`);
     }

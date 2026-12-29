@@ -227,3 +227,14 @@ npm run build
 
 - **In-Process PGlite vs. Networked PostgreSQL:** Default CI/local benchmarks (`npm run bench`: `24` sustained parallel transfers, `8`-way MVCC race yielding `1` winner + `7` conflicts, `25` rate-limit burst requests yielding `10` accepted + `15` HTTP `429` drop-offs, `0` duplicate block tx IDs) execute against in-process PGlite; networked Supabase/PostgreSQL latency, connection pooling, and TLS handshakes will increase p50/p95 latencies under concurrent load.
 - **Zero-PII & Key Hygiene:** `.gitignore` excludes `.env`, `.env.local`, `.data/`, `dist/`, `dist-server/`, and `*.pem`/`*.key`. Synthetic demo fixtures never contain real citizen names, government IDs, or statutory property titles.
+
+---
+
+## 11. Threat Model & Prototype Limitations
+
+| Threat Surface / Domain | Prototype Control & Invariant | Known Limitation / Operational Boundary |
+|---|---|---|
+| **Off-Chain Survey & Deed Encryption** | AES-256-GCM encryption with parcel-bound AAD (`bhumi-chitra:parcel:<id>:evidence:v1`) runs prior to `SHA-256` & `CIDv1` derivation; GC guard blocks purging active parcel/deed/claim/anchor CIDs | Local dev falls back to `NON_PROD_LOCAL_DEV_EVIDENCE_KEY_HEX` when `EVIDENCE_ENCRYPTION_KEY_HEX` is unset; strict prod requires external KMS/HSM secret injection and key rotation |
+| **MSP Endorsement vs. Selective Disclosure** | `IDEMIX_MSP` is blocked from `ENDORSE_CHAINCODE` / `APPROVE_CHAINCODE_DEFINITION` (`ERR_IDEMIX_ENDORSEMENT_FORBIDDEN`); `/api/state?role=AUDITOR` and ZK presentations filter attributes by role mask (`SERVER_ROLE_MASKS`) | Default `REGISTRAR` state view retains registrar-visible parcel attributes for local workbench simulation; Supabase PostgREST requires explicit RLS policies if anon keys are exposed |
+| **Key Compromise & Revocation Timing** | Pre-commit `custody_keys` `ACTIVE` verification rejects revoked keys right before SMR write (`ERR_KEY_REVOKED_OR_EXPIRED`); Layer 5 Merkle anchors keep `commitMs <= anchoredAtMs < compromisedAtMs` verifiable | Relies on timely Layer 4 revocation ingestion and periodic Layer 5 anchoring checkpoints; unanchored deeds signed right before compromise detection require forensic review |
+| **Concurrency Saturation & Burst Backpressure** | PostgreSQL `FOR UPDATE SKIP LOCKED` outbox worker, `MVCC_READ_CONFLICT` detection, `Idempotency-Key` `409` guards, `>= 40 WARN` `250ms` PDP throttling (`429`), sliding-window HTTP rate limiting, and `DEAD_LETTER` isolation | Single-process PGlite serializes writes in-process; production HA requires managed PostgreSQL connection pooling and horizontal worker supervision |

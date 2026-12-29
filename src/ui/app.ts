@@ -750,7 +750,7 @@ export async function mountBhumiChitraWorkbench(
 
   const syncLiveState = async (): Promise<boolean> => {
     try {
-      const snap = await backendClient.getState();
+      const snap = await backendClient.getState(activeRole);
       if (destroyed) return false;
       applyBackendSnapshot(snap);
       return true;

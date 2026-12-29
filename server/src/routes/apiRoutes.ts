@@ -68,6 +68,7 @@ import {
   deriveServerNullifier,
   evaluateServerIdemixBoundary,
   SERVER_ALL_ATTR_KEYS,
+  SERVER_ROLE_MASKS,
   verifyAndRecordSelectiveDisclosure,
   type ServerAttrKey,
   type ServerDisclosureRole,
@@ -146,7 +147,54 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
     };
   });
 
-  app.get('/api/state', async () => {
+const SENSITIVE_PII_FIELDS = new Set([
+  'ownerLegalName',
+  'ownerGovId',
+  'taxPayerTin',
+  'assessedValuationInr',
+  'newOwnerLegalName'
+]);
+
+function redactAuditPayload(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object') return payload;
+  if (Array.isArray(payload)) return payload.map(redactAuditPayload);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
+    out[k] = SENSITIVE_PII_FIELDS.has(k)
+      ? '[REDACTED_BY_POLICY]'
+      : redactAuditPayload(v);
+  }
+  return out;
+}
+
+function resolveStateRole(
+  roleRaw: unknown,
+  readOnlyRaw: unknown
+): ServerDisclosureRole {
+  if (String(readOnlyRaw ?? '').toLowerCase() === 'true') {
+    return 'AUDITOR';
+  }
+  const cand = String(roleRaw ?? '').toUpperCase();
+  if (
+    cand === 'AUDITOR' ||
+    cand === 'BUYER' ||
+    cand === 'LENDER' ||
+    cand === 'TAX_AUTHORITY' ||
+    cand === 'REGISTRAR'
+  ) {
+    return cand;
+  }
+  return 'REGISTRAR';
+}
+
+  app.get<{
+    Querystring: { readonly role?: string; readonly readOnly?: string };
+  }>('/api/state', async (req) => {
+    const activeViewRole = resolveStateRole(
+      req.query.role ?? req.headers['x-bhumi-role'],
+      req.query.readOnly
+    );
+    const isRestrictedView = activeViewRole !== 'REGISTRAR';
     const [
       parcels,
       deeds,
@@ -213,22 +261,52 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
           tampered: Boolean(row.tampered),
           stored_at_ms: Number(row.stored_at_ms),
           surveyBoundaryGeoJson,
-          deedTitleText
+          deedTitleText: isRestrictedView ? null : deedTitleText
         };
       })
     );
+
+    const allowedAttrSet = new Set<string>(
+      SERVER_ROLE_MASKS[activeViewRole].allowed
+    );
+    const sanitizedDeeds = isRestrictedView
+      ? deeds.rows.map((d) => {
+          const rawAttrs =
+            (d.attributes as Record<string, unknown> | null) ?? {};
+          const filteredAttrs: Record<string, unknown> = {};
+          for (const key of Object.keys(rawAttrs)) {
+            if (allowedAttrSet.has(key)) {
+              filteredAttrs[key] = rawAttrs[key];
+            }
+          }
+          return {
+            ...d,
+            owner_secret_hash: '[REDACTED]',
+            blinding_salt: '[REDACTED]',
+            attributes: filteredAttrs
+          };
+        })
+      : deeds.rows;
+
+    const sanitizedAuditEvents = isRestrictedView
+      ? auditEvents.rows.map((ev) => ({
+          ...ev,
+          payload: redactAuditPayload(ev.payload)
+        }))
+      : auditEvents.rows;
 
     const metricsSnap = await collectServerMetrics(pool, startedAtMs, counters);
     return {
       dbEngine: pool.engine,
       ledgerMode: ledger.mode,
       evidenceMode: evidence.mode,
+      activeViewRole,
       seedActorId: seed.actorId,
       seedParcelId: seed.parcelId,
       roleSessions: seed.roleSessions,
       sessions: sessions.rows,
       parcels: parcels.rows,
-      deeds: deeds.rows,
+      deeds: sanitizedDeeds,
       disputeClaims: disputeClaimsRows.rows,
       offChainEvidence,
       outbox,
@@ -238,7 +316,7 @@ export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
       revocations: revocations.rows,
       anchors: anchors.rows,
       spentNullifiers: nullifiers.rows,
-      auditEvents: auditEvents.rows,
+      auditEvents: sanitizedAuditEvents,
       auditChain: chainCheck,
       backpressureMetrics: {
         rateLimitRejectionsTotal: metricsSnap.rateLimitRejectionsTotal,
