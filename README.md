@@ -1,8 +1,22 @@
 <p align="center">
-  <img src="./public/bhumi-chitra-logo.svg" width="84" height="84" alt="Bhumi Chitra Emblem" />
+  <img src="./public/bhumi-chitra-logo.svg" width="88" height="88" alt="Bhumi Chitra Emblem" />
 </p>
 
-# Bhumi Chitra — Glass-Box Zero Trust Land Deed, Survey & SMR Workbench
+<h1 align="center">Bhumi Chitra — Glass-Box Zero Trust Land Deed, Survey &amp; SMR Workbench</h1>
+
+<p align="center">
+  <a href="https://bhumi-chitra.vercel.app"><img src="https://img.shields.io/badge/Live%20Demo-bhumi--chitra.vercel.app-0F766E?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Demo on Vercel" /></a>
+  <a href="https://bhumichitra-production.up.railway.app/healthz"><img src="https://img.shields.io/badge/Backend%20API-Railway%20Fastify-1B2A4A?style=for-the-badge&logo=railway&logoColor=white" alt="Railway Fastify Backend" /></a>
+  <img src="https://img.shields.io/badge/Database-Supabase%20PostgreSQL%2017-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white" alt="Supabase PostgreSQL" />
+  <img src="https://img.shields.io/badge/Status-Active%20Prototype-B45309?style=for-the-badge" alt="Status: Active Prototype" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/ADITYAojha767/BhumiChitra/wiki">Project Wiki</a> ·
+  <a href="./SECURITY.md">Security Policy</a> ·
+  <a href="./.github/CONTRIBUTING.md">Contributing Guide</a> ·
+  <a href="./.github/workflows/ci.yml">CI Workflow</a>
+</p>
 
 > [!NOTE]
 > **Prototype & Non-Statutory Disclaimer:** Bhumi Chitra is a glass-box engineering prototype demonstrating Zero Trust architecture, selective-disclosure verification, ACID transactional outbox delivery, Hyperledger Fabric State Machine Replication (SMR) semantics, and Layer 5 external Merkle anchoring. All parcels, deeds, claims, cryptographic keys, and metrics are strictly **synthetic demonstration data**—this workbench does not issue statutory land titles or legal encumbrances.
@@ -10,6 +24,37 @@
 **Bhumi Chitra** is an observable, deterministic, full-stack Zero Trust workbench for land deed registration, survey record integrity, selective-disclosure title verification, transactional outbox delivery, Hyperledger Fabric SMR, and Layer 5 external Merkle anchoring.
 
 Every commitment, spent nullifier, outbox transition, `MVCC_READ_CONFLICT`, Zero Trust risk score, revocation threshold, and architectural layer boundary is inspectable in real time from a single event-sourced store (`EventStore` in the browser UI) and an ACID PostgreSQL + Fastify backend (`server/`).
+
+---
+
+## Key Capabilities & Production Deployment Architecture
+
+| Layer / Surface | Platform / Component | Responsibility |
+|---|---|---|
+| **Frontend SPA** | **Vercel** (`https://bhumi-chitra.vercel.app`) | Vite + TypeScript workbench (`dist/`), Leaflet/OSM cadastral map, `VITE_API_BASE_URL` client with `cache: 'no-store'` and strict non-eval CSP |
+| **Backend API & Worker** | **Railway** (`https://bhumichitra-production.up.railway.app`) | Fastify + Node.js REST API, Zero Trust PDP (`Hash(ID \|\| nonce)`), `PgOutboxRelayWorker` (`FOR UPDATE SKIP LOCKED`), dynamic Vercel CORS allowlist + `no-store` anti-304 headers |
+| **Primary Ledger & State DB** | **Supabase PostgreSQL 17** (IPv4 Session Pooler, SSL) | ACID tables for `parcels`, `deeds`, `outbox_events`, `fabric_blocks`, `merkle_anchors`, `dispute_claims`, `parcel_agreements`, and `audit_events` |
+| **Off-Chain Evidence Layer** | **IPFS HTTP / PostgreSQL CAS** | `IpfsHttpEvidenceAdapter` encrypts payloads with AES-256-GCM pre-CID and falls back automatically to PostgreSQL-backed `LocalContentAddressedStore` unless `IPFS_STRICT=true` |
+
+- **Interactive Survey Map & Title Cards (`Land Records`):** Bidirectional Leaflet + OpenStreetMap (Light / Dark CartoDB) polygon selection, plain-English title standing, collateral-lock / court-order badges, and collapsible cryptographic proofs.
+- **Ownership Transfer Workflow (`Ownership Transfer`):** Role-scoped selective disclosure (`BUYER`, `REGISTRAR`, `LENDER`, `TAX_AUTHORITY`, `AUDITOR`), dual-party co-signing (`parcel_agreements` invalidating prior signatures on edits), and live outbox-to-block settlement tracking.
+- **Security & Audit Panel (`Security & Audit`):** Real-time risk scoring (`40` / `70` / `90`), queue backpressure telemetry (`429`, PDP throttles, `Idempotency-Key` conflicts), read-only `AUDITOR` PII-redacted compliance lens (`PRESENTED -> PROCESSING -> HANDLED`), Layer 5 Merkle alibi verification, and an opt-in Simulation Lab.
+- **Resilient Cross-Origin & Caching Guarantees:** Railway Fastify enforces `CORS` for `https://bhumi-chitra.vercel.app`, dynamic `https://bhumi-chitra-*.vercel.app` previews, `http://localhost:5173`, and optional `CORS_ORIGIN` / `ALLOWED_ORIGINS`, pairs `Cross-Origin-Resource-Policy: cross-origin` with `Cache-Control: no-store` on `/api/*` to prevent stale `304 Not Modified` responses, and `backendClient.ts` normalizes `VITE_API_BASE_URL` while enforcing `cache: 'no-store'`.
+
+### Quick Start
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Configure environment variables (keep SEED_DEMO_DATA=false for strict prod)
+cp .env.example .env
+
+# 3. Verify strict TypeScript compilation, all test suites, and production bundles
+npm run typecheck
+npm test
+npm run build
+```
 
 ---
 
@@ -125,6 +170,9 @@ Bhumi Chitra explicitly separates client privacy from permissioned ledger govern
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limit sliding window (`ms`) |
 | `CSP_TILE_ORIGINS` | `https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com` | Strict allowlist for Leaflet tile/attribution imagery (`img-src`, `connect-src`); wildcards (`*`) rejected |
 | `CSP_CONNECT_SRC_EXTRA` | *(empty)* | Optional validated API/archive origin(s) appended to `connect-src` |
+| `CORS_ORIGIN` / `ALLOWED_ORIGINS` | *(empty)* | Optional comma/space-separated extra origins allowed by Fastify CORS (in addition to `https://bhumi-chitra.vercel.app`, `bhumi-chitra-*.vercel.app`, `localhost:5173`) |
+| `ALLOW_ALL_VERCEL_PREVIEWS` | `false` | Set `true` to permit arbitrary `https://*.vercel.app` preview origins via CORS |
+| `VITE_API_BASE_URL` | *(empty)* | Hosted Fastify backend base URL baked into the Vercel Vite SPA at build time |
 | `SERVE_STATIC_DIR` | `dist` *(if present)* | Serves compiled frontend SPA assets directly from Fastify (`none` to disable) |
 | `ADAPTER_TIMEOUT_MS` | `5000` | HTTP timeout for external IPFS / Fabric Gateway calls |
 | `FABRIC_GATEWAY_ENABLED` | `false` | Enables `FabricGatewayLedgerAdapter` instead of `LocalPostgresLedgerAdapter` |
@@ -133,7 +181,8 @@ Bhumi Chitra explicitly separates client privacy from permissioned ledger govern
 | `FABRIC_CHAINCODE_NAME` | `landregistrycc` | Fabric chaincode name |
 | `FABRIC_MSP_ID` | `RegistrarOrgMSP` | Endorsing organization MSP ID (`X509_MSP` required; `IDEMIX_MSP` blocked from endorsing) |
 | `FABRIC_TLS_CERT_PATH` | *(unset)* | Optional path to Fabric peer TLS certificate (validated on startup if set) |
-| `IPFS_API_URL` | *(unset)* | Enables `IpfsHttpEvidenceAdapter` (e.g. `http://ipfs:5001`) |
+| `IPFS_API_URL` | *(unset)* | Enables `IpfsHttpEvidenceAdapter` (e.g. `http://ipfs:5001` in Docker Compose; falls back to PostgreSQL CAS if unreachable unless `IPFS_STRICT=true`) |
+| `IPFS_STRICT` | `false` | Set `true` to fail hard instead of falling back to Postgres CAS when `IPFS_API_URL` is unreachable |
 
 Optional frontend archive hook (`src/store/persistenceAdapter.ts`): `DisabledArchiveAdapter` is active by default so offline demos and tests require zero external API keys; `SupabaseEventArchiveAdapter` is opt-in only. Static SPA deployment config is provided in `vercel.json`.
 
