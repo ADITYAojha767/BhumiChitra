@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildServer, type BuiltServer } from '../../server/src/app.js';
 import {
   buildParcelEvidenceAad,
   IpfsAdapterError,
@@ -302,5 +303,58 @@ describe('AES-256-GCM Off-Chain Encryption & Hardened Fabric/IPFS Adapters', () 
         })
       )
     ).rejects.toThrow(FabricGatewayError);
+  });
+
+  it('falls back gracefully to Postgres-backed LocalContentAddressedStore during buildServer & genesis seeding when IPFS_API_URL is unreachable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      })
+    );
+
+    const srv: BuiltServer = await buildServer({
+      config: loadServerConfig({
+        ...process.env,
+        NODE_ENV: 'production',
+        PGLITE_DATA_DIR: 'memory://',
+        OUTBOX_POLL_INTERVAL_MS: '0',
+        SERVE_STATIC_DIR: 'none',
+        IPFS_API_URL: 'http://ipfs:5001',
+        EVIDENCE_ENCRYPTION_KEY_HEX: 'b'.repeat(64)
+      })
+    });
+
+    try {
+      expect(srv.evidence.mode).toBe('local_cas');
+
+      const stored = await srv.evidence.putEvidence({
+        parcelId: 'PARCEL-RAILWAY-FALLBACK-1',
+        surveyBoundaryGeoJson: {
+          type: 'Polygon',
+          coordinates: [
+            [77.59, 12.97],
+            [77.591, 12.97],
+            [77.591, 12.971],
+            [77.59, 12.971]
+          ]
+        },
+        parcelAreaSqm: 1120,
+        deedTitleText: 'Railway Fallback Encrypted Survey Deed'
+      });
+      expect(stored.pinService).toBe('local_pin_guard_fallback');
+
+      const fetched = await srv.evidence.getEvidence(stored.evidenceCid);
+      expect(fetched?.evidenceCid).toBe(stored.evidenceCid);
+
+      const decrypted = await srv.evidence.getDecryptedEvidence(stored.evidenceCid);
+      expect(decrypted.deedTitleText).toBe('Railway Fallback Encrypted Survey Deed');
+
+      const verified = await srv.evidence.verifyEvidence(stored.evidenceCid);
+      expect(verified.valid).toBe(true);
+      expect(verified.authTagVerified).toBe(true);
+    } finally {
+      await srv.close();
+    }
   });
 });

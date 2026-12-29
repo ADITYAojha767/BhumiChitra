@@ -46,6 +46,7 @@ export interface ServerConfig {
   };
   readonly evidenceMode: 'local_cas' | 'ipfs_http';
   readonly ipfsApiUrl: string | null;
+  readonly ipfsStrict: boolean;
 }
 
 function parsePositiveInt(
@@ -223,6 +224,7 @@ export function loadServerConfig(
       tlsCertPath: env.FABRIC_TLS_CERT_PATH?.trim() || null
     },
     evidenceMode: ipfsApiUrl ? 'ipfs_http' : 'local_cas',
-    ipfsApiUrl
+    ipfsApiUrl,
+    ipfsStrict: env.IPFS_STRICT === 'true'
   };
 }

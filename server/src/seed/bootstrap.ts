@@ -1,6 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import type { EvidenceStorageAdapter } from '../adapters/evidenceStorageAdapter.js';
+import {
+  LocalContentAddressedStore,
+  type EvidenceStorageAdapter
+} from '../adapters/evidenceStorageAdapter.js';
 import type { EndorserSignerSpec } from '../adapters/ledgerAdapter.js';
 import {
   generateEd25519KeyPair,
@@ -335,7 +338,29 @@ export async function seedBackendGenesis(
   };
 
   if (!alreadyHasParcels) {
-    const ev1 = await evidenceStore.putEvidence({
+    const fallbackEncKey = process.env.EVIDENCE_ENCRYPTION_KEY_HEX?.trim() || undefined;
+    const localFallbackCas = new LocalContentAddressedStore(
+      pool,
+      fallbackEncKey ? { encryptionKeyHex: fallbackEncKey } : undefined
+    );
+    const putGenesisEvidence = async (input: {
+      readonly parcelId: string;
+      readonly surveyBoundaryGeoJson: unknown;
+      readonly parcelAreaSqm: number;
+      readonly deedTitleText: string;
+      readonly nowMs: number;
+    }) => {
+      try {
+        return await evidenceStore.putEvidence(input);
+      } catch (err) {
+        console.warn(
+          `[bhumi-chitra] Evidence adapter unavailable during genesis seed (${err instanceof Error ? err.message : String(err)}); using LocalContentAddressedStore fallback.`
+        );
+        return localFallbackCas.putEvidence(input);
+      }
+    };
+
+    const ev1 = await putGenesisEvidence({
       parcelId,
       surveyBoundaryGeoJson: {
         type: 'Polygon',
@@ -351,7 +376,7 @@ export async function seedBackendGenesis(
       nowMs
     });
 
-    const ev2 = await evidenceStore.putEvidence({
+    const ev2 = await putGenesisEvidence({
       parcelId: secondParcelId,
       surveyBoundaryGeoJson: {
         type: 'Polygon',

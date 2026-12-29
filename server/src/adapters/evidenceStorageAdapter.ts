@@ -492,10 +492,16 @@ export class LocalContentAddressedStore implements EvidenceStorageAdapter {
  * - Enforces request timeouts and remote fetch verification
  */
 export class IpfsHttpEvidenceAdapter implements EvidenceStorageAdapter {
-  readonly mode = 'ipfs_http' as const;
   private readonly apiUrl: string;
   private readonly timeoutMs: number;
+  private readonly fallbackToLocalOnFailure: boolean;
+  private readonly pool: DatabasePool;
   private readonly cas: LocalContentAddressedStore;
+  private fallbackActive = false;
+
+  get mode(): 'ipfs_http' | 'local_cas' {
+    return this.fallbackActive ? 'local_cas' : 'ipfs_http';
+  }
 
   constructor(
     apiUrl: string,
@@ -503,6 +509,7 @@ export class IpfsHttpEvidenceAdapter implements EvidenceStorageAdapter {
     opts?: {
       readonly encryptionKeyHex?: string;
       readonly timeoutMs?: number;
+      readonly fallbackToLocalOnFailure?: boolean;
     }
   ) {
     let parsed: URL;
@@ -522,6 +529,8 @@ export class IpfsHttpEvidenceAdapter implements EvidenceStorageAdapter {
     }
     this.apiUrl = apiUrl.replace(/\/$/, '');
     this.timeoutMs = opts?.timeoutMs ?? 5_000;
+    this.fallbackToLocalOnFailure = opts?.fallbackToLocalOnFailure ?? false;
+    this.pool = pool;
     this.cas = new LocalContentAddressedStore(pool, {
       encryptionKeyHex: opts?.encryptionKeyHex
     });
@@ -539,13 +548,36 @@ export class IpfsHttpEvidenceAdapter implements EvidenceStorageAdapter {
   }): Promise<StoredEvidence> {
     const encryptedLocal = await this.cas.putEvidence({
       ...input,
-      pinService: 'ipfs_kubo_pin'
+      pinService: this.fallbackActive ? 'local_pin_guard_fallback' : 'ipfs_kubo_pin'
     });
+    if (this.fallbackActive && this.fallbackToLocalOnFailure) {
+      return encryptedLocal;
+    }
     const form = new FormData();
     form.append(
       'file',
       new Blob([encryptedLocal.payloadJson], { type: 'application/json' })
     );
+
+    const handleUploadFailure = async (reason: string): Promise<StoredEvidence> => {
+      if (!this.fallbackToLocalOnFailure) {
+        throw new IpfsAdapterError('ERR_IPFS_UPLOAD_FAILED', reason);
+      }
+      if (!this.fallbackActive) {
+        console.warn(
+          `[bhumi-chitra] IPFS unreachable at ${this.apiUrl} (${reason}); falling back to Postgres-backed LocalContentAddressedStore.`
+        );
+      }
+      this.fallbackActive = true;
+      await this.pool.query(
+        'UPDATE offchain_evidence SET pin_service = $1 WHERE evidence_cid = $2',
+        ['local_pin_guard_fallback', encryptedLocal.evidenceCid]
+      );
+      return {
+        ...encryptedLocal,
+        pinService: 'local_pin_guard_fallback'
+      };
+    };
 
     let res: Response;
     try {
@@ -555,17 +587,13 @@ export class IpfsHttpEvidenceAdapter implements EvidenceStorageAdapter {
         signal: AbortSignal.timeout(this.timeoutMs)
       });
     } catch (err) {
-      throw new IpfsAdapterError(
-        'ERR_IPFS_UPLOAD_FAILED',
+      return handleUploadFailure(
         `IPFS upload request failed: ${err instanceof Error ? err.message : String(err)}`
       );
     }
 
     if (!res.ok) {
-      throw new IpfsAdapterError(
-        'ERR_IPFS_UPLOAD_FAILED',
-        `IPFS /api/v0/add failed with HTTP ${res.status}`
-      );
+      return handleUploadFailure(`IPFS /api/v0/add failed with HTTP ${res.status}`);
     }
     return encryptedLocal;
   }

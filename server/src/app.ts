@@ -111,14 +111,30 @@ export async function buildServer(opts?: {
 
   await runMigrations(pool);
 
-  const evidence: EvidenceStorageAdapter = config.ipfsApiUrl
-    ? new IpfsHttpEvidenceAdapter(config.ipfsApiUrl, pool, {
+  let evidence: EvidenceStorageAdapter;
+  if (config.ipfsApiUrl) {
+    try {
+      evidence = new IpfsHttpEvidenceAdapter(config.ipfsApiUrl, pool, {
         encryptionKeyHex: config.evidenceEncryptionKeyHex,
-        timeoutMs: config.adapterTimeoutMs
-      })
-    : new LocalContentAddressedStore(pool, {
+        timeoutMs: config.adapterTimeoutMs,
+        fallbackToLocalOnFailure: !config.ipfsStrict
+      });
+    } catch (err) {
+      if (config.ipfsStrict) {
+        throw err;
+      }
+      console.warn(
+        `[bhumi-chitra] Invalid IPFS_API_URL '${config.ipfsApiUrl}'; falling back to LocalContentAddressedStore.`
+      );
+      evidence = new LocalContentAddressedStore(pool, {
         encryptionKeyHex: config.evidenceEncryptionKeyHex
       });
+    }
+  } else {
+    evidence = new LocalContentAddressedStore(pool, {
+      encryptionKeyHex: config.evidenceEncryptionKeyHex
+    });
+  }
 
   const ledger: LedgerClientAdapter = config.fabricGateway.enabled
     ? new FabricGatewayLedgerAdapter(
