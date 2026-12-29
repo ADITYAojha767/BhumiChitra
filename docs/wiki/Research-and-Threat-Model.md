@@ -1,39 +1,56 @@
-# Research Grounding & Threat Model
+# Research, Zero Trust & Threat Model
 
-Bhumi Chitra synthesizes peer-reviewed distributed-ledger, off-chain storage, and Zero Trust security research into verifiable runtime invariants.
+This page separates research references and design rationale from controls implemented in the prototype. Citations are pointers for further reading; they do not establish that Bhumi Chitra has independently reproduced a paper's results or achieved production assurance.
 
----
+## Zero-Trust Architecture
 
-## 1. Research Foundations
+NIST SP 800-207 frames Zero Trust as **“never trust, always verify”**: network location is not an implicit trust signal, and access should be decided per resource and request. Bhumi Chitra applies this as a prototype policy pattern, not a NIST certification.
 
-| Reference | Core Concept | How Bhumi Chitra Implements It |
+| ZTA element | Control-plane responsibility | Data-plane responsibility in this prototype |
 |---|---|---|
-| **External Anchoring & Elapsed-Time Proofs** (`arXiv:2103.03209v1`) | Permissioned SMR commits must be decoupled from external cryptographic anchors so historical alibi proofs survive signing-key rotation or compromise | Layer 3 `fabric_blocks` are anchored into Layer 5 `merkle_anchors`. `verifyServerAlibiProof` checks `commitMs >= validFrom && commitMs <= anchoredAtMs < compromisedAtMs` |
-| **InsureConnect Off-Chain & DID/VC Architecture** (`arXiv:2605.02824v1`) | Encrypt large claims/survey payloads before IPFS/CID addressing; enforce pinning/GC guards; separate DID signing keys from Fabric MSP keys; surface database/pool saturation under concurrent load | Pre-CID AES-256-GCM encryption + AAD, `guardGarbageCollection`, signed `dispute_claims` (`BOUNDARY_DISPUTE`, `LIEN_CLAIM`, `TITLE_CONTEST`, `INSPECTION_DAMAGE_CLAIM`), dual-key separation, and explicit queue/429 backpressure metrics |
-| **Zero Trust Architecture** (`arXiv:2509.25566v1`, NIST SP 800-207) | Never trust implicitly by network location; authenticate every interaction via cryptographic challenge-response (`Hash(ID \|\| nonce)`) and least-privilege PDP/PEP checks | `evaluateServerPdp` verifies active sessions, single-use `session_challenges`, `ACTIVE` keys, and role-permitted actions on every state transition |
-| **Dynamic Risk & Automated Containment** (`arXiv:2408.16885`) | Continuously score anomalous behavior and automate containment escalation rather than relying solely on static allowlists | `recordThreatAndContain` scores `REPLAY_BURST`, `SHADOW_MUTATION`, `CUSTODY_DESYNC`, and `VELOCITY_ANOMALY` across `40` (`WARN`/step-up + `250ms` throttle), `70` (`FROZEN_CONTAINMENT`), and `90` (`AUTO_REVOKE` + dual-custodian recovery) |
+| Policy Decision Point (PDP) | Evaluate actor/session state, credential status, role, requested action, challenge freshness, and applicable risk policy. | Produce an allow/deny decision for the request; do not infer trust from Vercel, Railway, or private-network placement. |
+| Policy Enforcement Point (PEP) | Supply request context to the PDP and enforce its decision consistently. | Protect API routes and mutation/ledger boundaries; reject denied or stale challenges before state changes. |
+| Continuous verification | Re-check authorization and key/session status on sensitive interactions; record risk signals and revocation outcomes. | Require fresh proof/challenge and re-evaluate policy rather than relying on a one-time login. |
 
----
+This is not a full enterprise ZTA deployment: independent device posture, external policy administration, and cross-service identity federation are outside the current prototype.
 
-## 2. Permissioned Ledger Platform Trade-Offs
+### Credential revocation limits
 
-| Platform | Consensus / Identity Model | Strengths Considered | Why Bhumi Chitra Uses Fabric Semantics + Custom ZK |
+Legacy X.509 PKI commonly distributes revocation through CRLs or online status checks. CRL publication, caching, network reachability, and relying-party refresh intervals can leave a period in which a revoked credential is still accepted; an unreachable status service also creates an availability-versus-fail-closed decision. Short-lived credentials and frequent checks reduce exposure but do not erase those operational limits. The prototype's database key-status checks and revocation records are application controls, not a replacement for a CA, CRL/OCSP infrastructure, or native Fabric MSP revocation.
+
+## Decentralized identity and evidence patterns
+
+- **D-IM / DID / Verifiable Credentials:** Decentralized Identity Management patterns can separate subject identifiers and credentials from the transaction platform. The D-IM paper at [arXiv:2509.25566v1](https://arxiv.org/abs/2509.25566) studies a Zero Trust identity system for autonomous vehicles using Hyperledger Iroha; it is a conceptual comparison, not a land-registry specification. A DID/VC design must still define issuer trust, credential status, recovery, key rotation, and correlation/privacy boundaries; anchoring a hash alone does not validate an issuer or credential.
+- **IPFS anchoring:** A common pattern is to encrypt a credential or evidence object, address/pin the ciphertext, then anchor a digest/CID and authorization context on a ledger. This supports integrity and retrieval without placing bulky plaintext on-chain, but requires key custody, pin availability, retention, and revocation controls.
+- **References:** [InsureConnect, arXiv:2605.02824v1](https://arxiv.org/abs/2605.02824) is an external property-insurance prototype reference for DID/VC and IPFS/off-chain evidence integration. Bhumi Chitra's local implementation is a prototype and should not be read as a reproduction of either paper.
+
+## Platform and consensus evaluation
+
+These are comparative design notes, not an exhaustive product assessment or claim that the listed platform is deployed here.
+
+| Platform | Identity / consensus sketch | Evaluation notes for this use case |
+|---|---|---|
+| **Hyperledger Fabric** | Organization MSPs, execute-order-validate, endorsement policies, optional Idemix client identity. | Strong fit for multi-organization governance and explicit endorsement; requires operating peers/orderers, certificate lifecycle, and channel governance. |
+| **Hyperledger Iroha** | Permissioned ledger with role/permission-oriented identity and consensus options. | Attractive application-level permissions; compare operational maturity, governance, and required transaction/privacy semantics before selection. |
+| **Hyperledger Indy** | Decentralized identity ledger and credential ecosystem. | Relevant to DID/VC issuance and verification; not a direct replacement for a general application transaction ledger. |
+| **Ethereum** | Public account-based chain with open participation and economic consensus. | Broad ecosystem and public verifiability, but public metadata, fees, and transaction privacy may conflict with sensitive registry workflows. |
+| **Besu / Quorum** | EVM-compatible enterprise networks with permissioning and, in some deployments, private transaction mechanisms. | Familiar Solidity tooling; privacy, membership, validator governance, and operational model depend on configuration. |
+| **Polkadot** | Relay-chain / parachain shared-security model. | Interoperability and shared security are useful dimensions, with additional infrastructure and runtime complexity. |
+| **Corda** | Permissioned, participant-scoped state sharing with notary services. | Strong bilateral workflow/privacy model; differs from globally replicated state and broad public verifiability. |
+| **BBc-1** | Permissioned blockchain platform focused on data control and privacy. | Worth evaluating for data-centric, multi-party applications; benchmark governance, ecosystem support, and integration fit for the target deployment. |
+
+### CAP and ordering trade-offs
+
+CAP is a useful failure-mode lens rather than a menu that lets a system guarantee all three properties during a partition. A Raft-based replicated log typically favors consistency and partition tolerance (CP): a quorum loss can stop progress. Kafka-backed ordering with ZooKeeper/KRaft adds a broker and coordination/operations stack and still requires explicit decisions about quorum, durability, and transaction semantics; it is not automatically “more available” or equivalent to a ledger consensus protocol. Choose based on failure model, governance, recovery objectives, throughput, and operator capacity. Bhumi Chitra currently exercises PostgreSQL transactions and modeled ordering, not a production Raft or Kafka/ZooKeeper deployment.
+
+## Threat and mitigation matrix
+
+| Threat | Example failure / attack | Prototype mitigation and enforcement point | Residual risk / operator action |
 |---|---|---|---|
-| **Hyperledger Fabric** | Execute-Order-Validate SMR, `X.509/MSP` endorsers, optional `Idemix` client orgs | Fine-grained MSP governance, channel isolation, MVCC ReadSet/WriteSet checks | Fits multi-authority land registries (`RegistrarOrgMSP` + `SurveyOrgMSP`), while requiring custom parcel commitments/nullifiers to compensate for Idemix endorsement limits |
-| **Hyperledger Iroha** | BFT ordering, built-in account/asset/role permissions | Fast mobile-friendly Ed25519 client identity flows | Inspired our clean ledger adapter abstraction and lightweight Ed25519 signature checks for claims and co-signed agreements |
-| **Besu / Quorum (Enterprise EVM)** | Account-based EVM smart contracts + private Tessera tx | Mature tooling and Solidity ecosystem | Account-nonce ordering and transparent EVM calldata complicate selective-disclosure attribute masking without extra ZK circuits |
-| **Polkadot / Substrate** | Shared relay-chain security + custom parachain runtimes | Strong cross-chain anchoring semantics | Heavy infrastructure footprint for a civic title workbench; inspired our Layer 5 external anchor separation |
-| **R3 Corda** | UTXO-like bilateral states + Notary pools | Point-to-point privacy and bilateral contract ratification | Bilateral `parcel_agreements` co-signing (`RATIFIED` / `INVALIDATED_ON_EDIT`) mirrors Corda-style two-party term locking on top of shared SMR |
+| **Impersonation / replay** | Forged actor attribution or reuse of a captured request/challenge. | Session-bound, single-use challenge checks, active-key validation, role/action authorization, and consumed-challenge persistence at API PDP/PEP boundaries. | Protect signing keys and session channels; test expiry, replay races, and key revocation in deployed infrastructure. |
+| **Evidence substitution** | Replace an attachment, CID mapping, or evidence after a deed or dispute references it. | Encrypt before addressing; verify content digest/authentication; keep evidence references in auditable state and guard referenced content from garbage collection. | Hashes prove byte consistency, not truth or chain of custody; PostgreSQL CAS has shared-backend failure risk and needs backup/restore controls. |
+| **CA / issuer compromise** | A compromised certificate authority or credential issuer creates apparently valid identities. | Application key status, restricted roles, auditable revocation and key-rotation flows, and separate signing/endorsement duties. | A trusted CA compromise can defeat X.509 identity assumptions; revoke/rotate via MSP/PKI procedures and investigate affected historical decisions. |
+| **CORS / caching misconfiguration** | Untrusted origin reads responses, or stale/304 responses expose old role-scoped state. | Explicit origin allowlist, preflight handling, role-scoped server projection, `Vary: Origin`, and no-store API responses. | CORS is not authentication. Verify production headers and preview-origin policy; ensure intermediaries do not cache authenticated responses. |
+| **Availability / saturation** | Request bursts, DB pool exhaustion, relay backlog, or unavailable IPFS cause timeouts or dropped work. | Bounded outbox batches, retries/dead-letter handling, rate-limit responses/backpressure, health probes, and non-strict PostgreSQL CAS fallback. | Monitor queue age, pool saturation, storage capacity, and error rates; fallback changes durability/fault-domain properties and should be explicit. |
 
----
-
-## 3. STRIDE Threat & Mitigation Matrix
-
-| Threat Category | Concrete Attack Vector | Bhumi Chitra Mitigation | Primary Enforcement Point |
-|---|---|---|---|
-| **Spoofing** | Replaying stale session nonces or forging actor calls | CSPRNG single-use `session_challenges` bound via `Hash(ID \|\| nonce)` + consumed-nonce lock (`FOR UPDATE`) + Ed25519 signatures | `pdpService.ts`, `selectiveDisclosure.ts` |
-| **Tampering** | Modifying off-chain survey JSON, historical deeds, or agreement terms post-signature | AES-256-GCM AAD auth-tag verification, `OFFCHAIN_EVIDENCE_TAMPERED` detection, `audit_events` SHA-256 chain, automatic `INVALIDATED_ON_EDIT` clearing both co-signatures when terms change | `evidenceStorageAdapter.ts`, `complianceGuards.ts` |
-| **Repudiation** | Disputing when a deed was committed or rolling back claims retroactively | Append-only `VOIDED_BY_COURT_ORDER` events, monotonic claim stages (`PRESENTED -> PROCESSING -> HANDLED \| CANCELED` rejecting regressions with `ERR_MONOTONIC_CLAIM_VIOLATION`), Layer 5 Merkle alibi proofs | `complianceGuards.ts`, `merkleAnchorService.ts` |
-| **Information Disclosure** | Unauthorized role reading owner PII, tax TINs, valuations, or plaintext CID payloads | Server-side `/api/state?role=...` attribute filtering (`SERVER_ROLE_MASKS`), `AUDITOR` redaction across deeds/claims/audit payloads, pre-CID AES-256-GCM encryption | `apiRoutes.ts`, `selectiveDisclosure.ts` |
-| **Denial of Service** | Burst-load floods, outbox thundering herds, or un-pinned evidence loss | Sliding-window `429` rate limiting (`Retry-After`), `WARN >= 40` `250ms` PDP cooldown throttling, `Idempotency-Key` `409` checks, `SKIP LOCKED` bounded batches + `DEAD_LETTER` isolation | `app.ts`, `idempotency.ts`, `outboxWorker.ts` |
-| **Elevation of Privilege** | `IDEMIX_MSP` endorsing chaincode, single-custodian unfreeze, double-pledging encumbered plots | Explicit `ERR_IDEMIX_ENDORSEMENT_FORBIDDEN`, dual-custodian recovery requiring two distinct active custodians, `ERR_ENCUMBRANCE_COLLATERAL_LOCKED` & `ERR_DOUBLE_PLEDGE_FORBIDDEN` guards | `ledgerAdapter.ts`, `containmentService.ts`, `complianceGuards.ts` |
+> **Prototype disclaimer:** Bhumi Chitra is non-statutory research software. All records and identity/evidence fixtures are synthetic and are not official land records or real personal data.

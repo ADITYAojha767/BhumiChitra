@@ -1,41 +1,45 @@
 # Benchmarks & Roadmap
 
-This page distinguishes **external reference prototype evaluations** from **Bhumi Chitra's local in-process PGlite benchmark** (`npm run bench`), avoiding any misrepresentation of production cloud capacity.
+This page keeps **Bhumi Chitra observations** separate from **external prototype reference data**. Neither section is a production capacity guarantee. Record the commit, environment, database, test command, workload, and date when publishing new measurements.
 
----
+## 1. Bhumi Chitra local benchmark
 
-## 1. Local Bhumi Chitra Benchmark (`npm run bench`)
+The repository's `npm run bench` exercises the backend in-process using PGlite and Fastify injection. The following are recorded local observations, not current cloud-service measurements; rerun the benchmark on the target commit before using them for comparisons.
 
-Executed in-process via `server/src/bench.ts` against local PGlite (`memory://`) + Fastify `app.inject`:
-
-| Metric | Observed Local Output (`npm run bench`) | Scope & Caveat |
+| Metric | Recorded local observation | Scope and limitation |
 |---|---|---|
-| **Sustained Parallel Transfers** | `24` submitted / `24` committed (`100%`), `0` duplicate block tx IDs | Bounded batch `PgOutboxRelayWorker` against local PGlite |
-| **Throughput & Latency** | `11.81`–`32.03` tx/s, p50 `88.63–323.56 ms`, p95 `214.25–598.58 ms` | Varies with host CPU contention; networked Supabase PostgreSQL adds TCP/TLS RTT |
-| **MVCC Write-Race Resolution** | `8` concurrent contenders -> `1` winner + `7` `MVCC_READ_CONFLICT` | Verifies strict optimistic/row-locked version safety |
-| **Rate-Limit Saturation** | `25` burst requests (limit `10`) -> `10` accepted + `15` HTTP `429` rejections | Enforces sliding-window drop-off telemetry (`rateLimitRejectionsTotal`) |
-| **Layer 5 Anchoring & Alibi** | `50` committed blocks anchored, `alibiVerified: true` | Verified domain-separated Merkle inclusion proof |
+| Parallel transfers | 24 submitted / 24 committed; no duplicate block transaction IDs | Bounded relay worker with local PGlite |
+| Throughput and latency | Approximately 11.81–32.03 tx/s; p50 88.63–323.56 ms; p95 214.25–598.58 ms | Host contention affects results; not a Railway/Supabase measurement |
+| MVCC write race | 8 contenders: 1 winner and 7 `MVCC_READ_CONFLICT` responses | Verifies modeled concurrent version protection |
+| Rate-limit burst | 25 requests against a limit of 10: 10 accepted and 15 HTTP 429 responses | Local injected requests; not a network load test |
+| Merkle anchoring | 50 committed blocks anchored; alibi proof verified | Local model and in-process storage |
 
-> **Scope Caveat:** In-process PGlite serializes writes in WASM without network RTT. Networked PostgreSQL (`DATABASE_URL` on Supabase Session Pooler) exhibits higher per-query RTT and requires pool tuning under high concurrency.
+PGlite runs in-process and does not include network RTT, production PostgreSQL contention, multi-instance worker behavior, or cloud resource limits. Run a separately designed and authorized load test before setting service-level objectives.
 
----
+## 2. External reference: InsureConnect
 
-## 2. External Reference Saturation Observations (`arXiv:2605.02824v1`)
+The following qualitative saturation summary refers to the **InsureConnect external research prototype**, not Bhumi Chitra. Its PostgreSQL/IPFS/Fabric/DID context is not interchangeable with this repository's local benchmark. See [arXiv:2605.02824v1](https://arxiv.org/abs/2605.02824).
 
-The InsureConnect research prototype (`arXiv:2605.02824v1`) evaluated a comparable PostgreSQL + IPFS + Fabric/DID off-chain/on-chain architecture under synthetic HTTP load. **These numbers are external reference data from that study—not Bhumi Chitra production measurements:**
-
-| Reference Request Burst | Reference Observed Error Rate | Reference Bottleneck / Lesson Applied to Bhumi Chitra |
+| External test range / load point | Reported observation | Interpretation limit |
 |---|---|---|
-| **Up to `2,000` requests** | `0%` errors reported in study | Stable pool + ledger throughput below saturation threshold |
-| **`2,500–3,000` concurrent requests** | Elevated connection/latency errors observed | Motivated Bhumi Chitra's observable `backpressureMetrics`, HTTP `429` `Retry-After` shedding, `Idempotency-Key` guards, and `OUTBOX_BATCH_SIZE` bounding |
+| 50–3,000 concurrent requests across five functions | Latency generally rises with load; throughput usually rises but can flatten or fall at higher concurrency. | These are external prototype results, not Bhumi Chitra measurements. |
+| 2,500–3,000 concurrent requests | Dropped connections appear for operations near saturation; one reported operation reaches 20% dropped connections at 2,500 and 30% at 3,000. The study caps testing at 3,000 because higher load destabilized its host. | Rates vary by operation and test setup; do not generalize one operation's error rate to the whole system. |
 
----
+The external result is useful as a reminder to measure pool/connection limits and tail latency under increasing load. It does **not** validate Bhumi Chitra's `backpressureMetrics`, rate limiter, or cloud capacity.
 
-## 3. Phased Engineering Roadmap
+## 3. Phased roadmap
 
-| Phase | Milestone | Status |
+| Phase | Scope | Status / exit evidence |
 |---|---|---|
-| **Phase 1 — Glass-Box Core** | `EventStore`, ZK selective-disclosure simulator, Idemix vs. X.509/MSP boundary, Layer 1–5 model & alibi proofs | Completed |
-| **Phase 2 — ACID Backend & Hardening** | Fastify + PostgreSQL migrations (`001`–`004`), `SKIP LOCKED` outbox worker, AES-256-GCM pre-CID encryption, `40`/`70`/`90` containment | Completed |
-| **Phase 3 — Compliance & Cloud Go-Live** | Court reversals, collateral/double-pledge locks, co-sign edit invalidation, monotonic claims, `AUDITOR` PII redaction, CORS/no-304 fixes, IPFS Postgres CAS fallback, GitHub CI & governance | Completed |
-| **Phase 4 — Future Production Hardening** | Live Hyperledger Fabric Gateway peer integration (`FABRIC_GATEWAY_ENABLED=true` with mutual TLS), external KMS/HSM key wrapping for `EVIDENCE_ENCRYPTION_KEY_HEX`, distributed k6 load testing against Railway + Supabase | Planned |
+| **Phase 1 — Glass-box workflow and threat modeling** | Event/state projections, role-scoped disclosure model, modeled Idemix/X.509 boundary, state-machine semantics, and inspectable audit/integrity flows. | Prototype baseline implemented; keep modeled controls distinct from deployed cryptographic infrastructure. |
+| **Phase 2 — Durable backend and failure handling** | PostgreSQL persistence, migrations, transactional outbox and bounded relay, concurrency validation, encrypted evidence storage, key-status handling, and operational error paths. | Core prototype paths implemented; validate recovery, backup/restore, and multi-worker behavior in the target deployment. |
+| **Phase 3 — Security and deployment hardening** | Threat-model review, privacy-safe synthetic fixtures, CORS/cache checks, deployment and incident runbooks, observed benchmarks, and explicit storage-fallback policy. | Documentation and current prototype controls are in place; production assurance remains open until independent security review, real-infrastructure testing, and operational acceptance are completed. |
+
+### Beyond Phase 3 (future research, not a current capability)
+
+- Evaluate a live Fabric Gateway/peer/orderer integration and formalize organization/channel governance.
+- Add managed KMS/HSM-backed envelope-key lifecycle, audited rotation, and recovery procedures.
+- Run controlled distributed load and fault-injection tests against production-like PostgreSQL, IPFS, and worker topologies.
+- Establish measurable SLOs, alerting, recovery objectives, and independent privacy/security assessments before any real-data use.
+
+> **Prototype disclaimer:** Bhumi Chitra is non-statutory research software. Benchmarks and fixtures are not evidence of registry-grade performance or legal validity; all sample property and identity data is synthetic.

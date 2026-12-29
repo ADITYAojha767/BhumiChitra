@@ -1,57 +1,62 @@
 # Architecture & State-Machine Design
 
-Bhumi Chitra enforces clean architectural separation across **five layers** so client privacy, runtime access control, permissioned ledger execution, key custody, and long-lived cryptographic alibi proofs never collapse into an opaque monolith.
+Bhumi Chitra separates browser presentation, API policy enforcement, durable application state, modeled ledger execution, key custody, and evidence storage. The diagrams and terms below describe the prototype's architecture and modeled invariants; they do not imply a deployed Fabric consortium or public-chain consensus.
 
----
-
-## 1. End-to-End Topology
+## End-to-end architecture
 
 ```mermaid
 flowchart TB
-  SPA["Vercel SPA: Vite + EventStore + Leaflet Map"]
-  API["Railway Fastify Gateway: CORS + Rate Limit + Zero Trust PDP"]
-  OUTBOX["PostgreSQL ACID Outbox + PgOutboxRelayWorker (SKIP LOCKED)"]
-  SMR["Layer 3 SMR: X.509/MSP Endorsers + MVCC Version Check"]
-  CUST["Layer 4 Key Custody: Ed25519 Keys + M-of-N Revocation"]
-  L5["Layer 5 External Anchor: Domain-Separated Merkle Roots"]
-  CAS["Evidence Layer: IPFS HTTP Adapter -> Postgres CAS Fallback"]
+  Browser["Vercel SPA"]
+  API["Railway Fastify API"]
+  PDP["PDP / PEP policy checks"]
+  DB[("PostgreSQL: state, audit, outbox, evidence CAS")]
+  Relay["Outbox relay worker"]
+  SMR["Fabric-style SMR model: endorse, order, validate"]
+  Anchor["Optional Merkle anchor"]
+  IPFS["IPFS HTTP evidence adapter"]
 
-  SPA -- "HTTPS JSON (cache: no-store)" --> API
-  API --> OUTBOX
-  OUTBOX --> SMR
-  SMR --> L5
-  API --> CAS
-  CUST -. "Pre-commit key ACTIVE check" .-> SMR
-  CUST -. "Commit <= Anchor < Compromise" .-> L5
+  Browser -->|"HTTPS; no-store API requests"| API
+  API --> PDP
+  PDP --> DB
+  API -->|"encrypted evidence envelope"| IPFS
+  IPFS -. "fallback unless IPFS_STRICT=true" .-> DB
+  DB -->|"atomic state + outbox event"| Relay
+  Relay --> SMR
+  SMR --> DB
+  SMR -. "checkpoint / Merkle root" .-> Anchor
 ```
 
----
+**Rendering note:** GitHub Wiki Mermaid support can vary. Spot-check this diagram in a standard desktop browser after publishing; retain the text descriptions below as the authoritative explanation if rendering differs.
 
-## 2. Replicated State-Machine (SMR) Properties
+## Replicated state-machine framing and guarantees
 
-| Property | Implementation in Bhumi Chitra | Key Modules |
+The prototype applies replicated-state-machine concepts to authenticated commands, deterministic validation, ordered state transitions, and tamper-evident history. These are application-level semantics, not a claim that the current deployment has independent consensus replicas.
+
+| Concern | Prototype control | Boundary / caveat |
 |---|---|---|
-| **Authentication & Continuous Authorization** | Every mutating HTTP call evaluates a single-use challenge (`Hash(ID \|\| nonce)`), Ed25519/key status, role least-privilege (`ROLE_ACTIONS`), and rolling risk score (`0–100`) before persisting state | `server/src/zerotrust/pdpService.ts`, `src/zerotrust/pdpPep.ts` |
-| **Censorship Resistance & Fault Tolerance** | Mutations and `outbox_events` commit atomically in PostgreSQL. `PgOutboxRelayWorker` uses `FOR UPDATE SKIP LOCKED`, lease-expiry recovery for crashed workers, exponential backoff with jitter, and `DEAD_LETTER` quarantine | `server/src/fabric/outboxWorker.ts`, `server/src/fabric/outboxRepository.ts` |
-| **Concurrency & MVCC Integrity** | Concurrent transfers on the same parcel version execute `SELECT version ... FOR UPDATE` commit-time validation and fail stale contenders with `MVCC_READ_CONFLICT` rather than overwriting state | `server/src/adapters/ledgerAdapter.ts`, `src/fabric/fabricSmr.ts` |
-| **Tamper-Evident Audit & Append-Only History** | Every state mutation appends a SHA-256 hash-linked entry (`prev_event_hash -> event_hash`) in `audit_events` and `EventStore`; court-ordered reversals (`VOIDED_BY_COURT_ORDER`) and dispute stages (`PRESENTED -> PROCESSING -> HANDLED \| CANCELED`) preserve full history | `server/src/fabric/auditRepository.ts`, `server/src/domain/complianceGuards.ts` |
-| **Decoupled Long-Lived Alibi Verification** | Layer 3 committed block hashes are periodically summarized into domain-separated Layer 5 `merkle_anchors`, keeping prior deeds provable even after signing keys rotate or become `COMPROMISED_REVOKED` | `server/src/anchoring/merkleAnchorService.ts`, `src/layers/layer5Anchoring.ts` |
+| **Authentication and authorization** | Mutating requests use session challenges, actor/key status checks, and role/action policy evaluation at the PDP/PEP boundary. | A valid application credential does not make the prototype a trusted identity provider; deployment key and session lifecycle remain operational responsibilities. |
+| **Censorship resistance and fault tolerance** | State changes and `outbox_events` are committed atomically. `PgOutboxRelayWorker` leases eligible rows, supports restart recovery, bounded retries, and dead-letter handling. | This improves delivery reliability across worker failures; a single database/operator can still censor or deny service. It is not Byzantine fault tolerance or censorship resistance against the hosting authority. |
+| **Deterministic state transition / concurrency** | The ledger adapter validates transaction preconditions and parcel versions; stale concurrent writes fail with `MVCC_READ_CONFLICT` instead of silently overwriting. | Prototype ledger semantics do not substitute for production consensus or a live Fabric ordering service. |
+| **Tamper-evident integrity** | Audit events link hashes; checkpoints can be summarized into domain-separated Merkle roots for later inclusion verification. | Hash chains reveal modification only relative to a trusted checkpoint and protected storage; they do not prevent an operator from rewriting an unanchored history. |
 
----
+### Transactional outbox and ledger flow
 
-## 3. Dual-Credential Model (Business Signing Keys vs. Ledger MSP Keys)
+1. The API authenticates and authorizes a command, validates its domain rules, and writes the application-state change and outbox event in one PostgreSQL transaction.
+2. The relay claims bounded work (using row locking / `SKIP LOCKED`), then submits it to the modeled ledger adapter. Failures are retried with bounded backoff; exhausted or terminal failures are quarantined for operator review.
+3. The adapter verifies endorsements and read/write preconditions, applies the state transition, and records the resulting audit/ledger data. Concurrent stale versions fail rather than overwrite.
+4. Eligible block/checkpoint hashes can be collected into a Merkle root. This gives a later verifier evidence of inclusion relative to that anchor, not proof that the original real-world event was true.
 
-Following architectural guidance highlighted in DID/ledger integrations (`arXiv:2605.02824v1`), Bhumi Chitra separates application-level identity credentials from permissioned ledger transport/endorsement credentials:
+## Off-chain evidence storage
 
-1. **Business & DID Signing Credentials (`custody_keys` / Ed25519):** Used by `REGISTRAR`, `BUYER` (citizen holder), `LENDER`, `AUDITOR`, and dual custodians to sign off-chain dispute claims (`POST /api/claims`), monotonic claim stage transitions (`POST /api/claims/:claimId/stage`), court-ordered reversals (`VOIDED_BY_COURT_ORDER`), and dual-party `parcel_agreements` (`cosignParcelAgreement`).
-2. **Transport & Chaincode Endorsement MSPs (`X509_MSP` vs. `IDEMIX_MSP`):** `RegistrarOrgMSP` and `SurveyOrgMSP` hold `X509_MSP` identities authorized to execute `ENDORSE_CHAINCODE` and `APPROVE_CHAINCODE_DEFINITION`. Client `IDEMIX_MSP` sessions are strictly restricted to unlinkable presentations (`ERR_IDEMIX_ENDORSEMENT_FORBIDDEN`).
+Evidence payloads are encrypted before content addressing; the ledger stores references and integrity metadata rather than large plaintext attachments.
 
----
+- `IpfsHttpEvidenceAdapter` submits the encrypted envelope to the configured IPFS HTTP API.
+- If IPFS is unavailable, the adapter can store encrypted content in PostgreSQL CAS (`offchain_evidence`) unless `IPFS_STRICT=true`. The fallback preserves application availability and lookup behavior, but it does not provide IPFS replication or independent storage fault domains.
+- When strict mode is enabled, IPFS upload failures fail closed rather than silently changing the selected storage backend.
+- Garbage-collection guards protect content referenced by live domain records or anchors; operators still need backups, retention policy, and restore drills.
 
-## 4. Resilient Off-Chain Evidence Storage (`IPFS` + PostgreSQL CAS Fallback)
+## Credential boundaries
 
-Large survey geometries, deed attachments (`DEED_ATTACHMENT`), and inspection payloads (`DISASTER_INSPECTION`) are never stored in plaintext inside block payloads:
+Business/DID signing credentials and ledger organization identities are separate concepts. The prototype models Ed25519 application signing and an X.509-versus-Idemix endorsement boundary; it rejects Idemix endorsement and chaincode-definition approval. See [Identity and Privacy](Identity-and-Privacy) for simulation limits and [Research and Threat Model](Research-and-Threat-Model) for platform trade-offs.
 
-1. **Pre-CID AES-256-GCM Encryption:** `LocalContentAddressedStore` encrypts JSON payloads with AES-256-GCM using parcel-bound AAD (`bhumi-chitra:parcel:<id>:evidence:v1`) **before** computing `SHA-256` and `CIDv1` (`bafk...`), so knowing a CID never grants plaintext access.
-2. **Optional IPFS HTTP Pinning with Cloud Fallback:** When `IPFS_API_URL` is configured (such as `http://ipfs:5001` in `docker-compose.yml`), `IpfsHttpEvidenceAdapter` uploads the encrypted envelope via `POST /api/v0/add?pin=true`. In cloud environments without an IPFS sidecar (such as Railway), `IPFS_STRICT=false` (default) triggers automatic fallback to PostgreSQL-backed `offchain_evidence` (`pin_service='local_pin_guard_fallback'`), keeping startup (`seedBackendGenesis`) and runtime evidence flows operational. Setting `IPFS_STRICT=true` enforces fail-closed behavior if remote IPFS is required.
-3. **GC Pinning Guard (`guardGarbageCollection`):** Blocks deletion of any CID flagged `gc_protected=true` or referenced by active `parcels`, `deeds`, `dispute_claims`, or `merkle_anchors`.
+> **Prototype disclaimer:** Bhumi Chitra is non-statutory research software. All records, identities, locations, keys, deeds, and evidence fixtures are synthetic; none represents official title or real personal data.
