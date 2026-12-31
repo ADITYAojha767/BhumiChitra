@@ -24,7 +24,10 @@ export interface ServerConfig {
   readonly outboxWorkerConcurrency: number;
   readonly outboxJitterMs: number;
   readonly rateLimitMaxRequests: number;
+  readonly rateLimitTimeWindow: string | number;
   readonly rateLimitWindowMs: number;
+  readonly probeRateLimitMax: number;
+  readonly probeRateLimitTimeWindow: string | number;
   readonly serveStaticDir: string | null;
   readonly seedDemoData: boolean;
   readonly logRequests: boolean;
@@ -151,7 +154,7 @@ export function loadServerConfig(
 
   const rateLimitMaxRequests = parsePositiveInt(
     env.RATE_LIMIT_MAX_REQUESTS,
-    240,
+    120,
     'RATE_LIMIT_MAX_REQUESTS'
   );
 
@@ -160,6 +163,23 @@ export function loadServerConfig(
     60_000,
     'RATE_LIMIT_WINDOW_MS'
   );
+
+  const rawRateLimitTimeWindow = env.RATE_LIMIT_TIME_WINDOW?.trim();
+  const rateLimitTimeWindow: string | number = rawRateLimitTimeWindow
+    ? rawRateLimitTimeWindow
+    : env.RATE_LIMIT_WINDOW_MS?.trim()
+      ? rateLimitWindowMs
+      : '1 minute';
+
+  const probeRateLimitMax = parsePositiveInt(
+    env.PROBE_RATE_LIMIT_MAX,
+    600,
+    'PROBE_RATE_LIMIT_MAX',
+    true
+  );
+
+  const probeRateLimitTimeWindow: string | number =
+    env.PROBE_RATE_LIMIT_TIME_WINDOW?.trim() || '1 minute';
 
   const cspTileOrigins = parseCspOrigins(
     env.CSP_TILE_ORIGINS,
@@ -201,7 +221,10 @@ export function loadServerConfig(
     outboxWorkerConcurrency,
     outboxJitterMs,
     rateLimitMaxRequests,
+    rateLimitTimeWindow,
     rateLimitWindowMs,
+    probeRateLimitMax,
+    probeRateLimitTimeWindow,
     serveStaticDir,
     seedDemoData: env.SEED_DEMO_DATA === 'true',
     logRequests: env.LOG_REQUESTS === 'true',

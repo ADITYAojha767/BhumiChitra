@@ -82,58 +82,81 @@ export interface RouteDeps {
   readonly seed: SeededBackendContext;
   readonly counters?: RuntimeTelemetryCounters;
   readonly startedAtMs?: number;
+  readonly probeRateLimitMax?: number;
+  readonly probeRateLimitTimeWindow?: string | number;
 }
 
 export function registerApiRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const { pool, ledger, evidence, seed } = deps;
   const counters = deps.counters ?? createRuntimeCounters();
   const startedAtMs = deps.startedAtMs ?? Date.now();
+  const probeRateLimitMax = deps.probeRateLimitMax ?? 600;
+  const probeRateLimitTimeWindow = deps.probeRateLimitTimeWindow ?? '1 minute';
+  const probeRateLimitConfig =
+    probeRateLimitMax === 0
+      ? false
+      : {
+          max: probeRateLimitMax,
+          timeWindow: probeRateLimitTimeWindow
+        };
 
-  app.get('/healthz', async () => {
-    return {
-      ok: true,
-      service: 'bhumi-chitra',
-      dbEngine: pool.engine,
-      uptimeSeconds: Number(((Date.now() - startedAtMs) / 1000).toFixed(2))
-    };
-  });
+  app.get(
+    '/healthz',
+    { config: { rateLimit: probeRateLimitConfig } },
+    async () => {
+      return {
+        ok: true,
+        service: 'bhumi-chitra',
+        dbEngine: pool.engine,
+        uptimeSeconds: Number(((Date.now() - startedAtMs) / 1000).toFixed(2))
+      };
+    }
+  );
 
-  app.get('/readyz', async (_req, reply) => {
-    try {
-      await pool.query('SELECT 1 AS ready');
-      const chain = await verifyAuditEventChain(pool);
-      if (!chain.valid) {
+  app.get(
+    '/readyz',
+    { config: { rateLimit: probeRateLimitConfig } },
+    async (_req, reply) => {
+      try {
+        await pool.query('SELECT 1 AS ready');
+        const chain = await verifyAuditEventChain(pool);
+        if (!chain.valid) {
+          reply.code(503);
+          return {
+            ready: false,
+            reason: `Audit chain broken at seq=${chain.brokenAtSeq}`
+          };
+        }
+        return {
+          ready: true,
+          dbEngine: pool.engine,
+          ledgerMode: ledger.mode,
+          evidenceMode: evidence.mode,
+          eventCount: chain.eventCount
+        };
+      } catch (err) {
         reply.code(503);
         return {
           ready: false,
-          reason: `Audit chain broken at seq=${chain.brokenAtSeq}`
+          reason: err instanceof Error ? err.message : String(err)
         };
       }
-      return {
-        ready: true,
-        dbEngine: pool.engine,
-        ledgerMode: ledger.mode,
-        evidenceMode: evidence.mode,
-        eventCount: chain.eventCount
-      };
-    } catch (err) {
-      reply.code(503);
-      return {
-        ready: false,
-        reason: err instanceof Error ? err.message : String(err)
-      };
     }
-  });
+  );
 
-  app.get('/metrics', async (req, reply) => {
-    const metrics = await collectServerMetrics(pool, startedAtMs, counters);
-    const accept = String(req.headers.accept ?? '');
-    if (accept.includes('text/plain')) {
-      reply.type('text/plain; version=0.0.4; charset=utf-8');
-      return formatPrometheusMetrics(metrics);
+  app.get(
+    '/metrics',
+    { config: { rateLimit: probeRateLimitConfig } },
+    async (req, reply) => {
+      const metrics = await collectServerMetrics(pool, startedAtMs, counters);
+      const accept = String(req.headers.accept ?? '');
+      if (accept.includes('text/plain')) {
+        reply.type('text/plain; version=0.0.4; charset=utf-8');
+        return formatPrometheusMetrics(metrics);
+      }
+      return metrics;
     }
-    return metrics;
-  });
+  );
 
   app.get('/api/health', async (_req, reply) => {
     reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');

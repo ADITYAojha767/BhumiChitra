@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance } from 'fastify';
 import {
   IpfsHttpEvidenceAdapter,
@@ -223,46 +224,29 @@ export async function buildServer(opts?: {
     }
   });
 
-  // Per-IP / route sliding-window rate limiter (bypasses preflight OPTIONS & health/ready/metrics probes)
+  // Global @fastify/rate-limit (per-IP/method/route; preflight OPTIONS allow-listed; /healthz, /readyz, /metrics use per-route config.rateLimit)
   const counters = createRuntimeCounters();
-  const rateWindows = new Map<string, { count: number; resetAtMs: number }>();
-  app.addHook('onRequest', async (req, reply) => {
-    const urlPath = (req.url || '/').split('?')[0] || '/';
-    if (
-      req.method === 'OPTIONS' ||
-      urlPath === '/healthz' ||
-      urlPath === '/readyz' ||
-      urlPath === '/metrics'
-    ) {
-      return;
-    }
-    const now = Date.now();
-    if (rateWindows.size > 4096) {
-      for (const [k, v] of rateWindows.entries()) {
-        if (v.resetAtMs <= now) rateWindows.delete(k);
-      }
-    }
-    const bucketKey = `${req.ip || 'local'}:${req.method}:${urlPath}`;
-    let entry = rateWindows.get(bucketKey);
-    if (!entry || entry.resetAtMs <= now) {
-      entry = { count: 0, resetAtMs: now + config.rateLimitWindowMs };
-      rateWindows.set(bucketKey, entry);
-    }
-    entry.count += 1;
-    const remaining = Math.max(0, config.rateLimitMaxRequests - entry.count);
-    reply.header('X-RateLimit-Limit', String(config.rateLimitMaxRequests));
-    reply.header('X-RateLimit-Remaining', String(remaining));
-
-    if (entry.count > config.rateLimitMaxRequests) {
+  await app.register(rateLimit, {
+    global: true,
+    max: config.rateLimitMaxRequests,
+    timeWindow: config.rateLimitTimeWindow,
+    allowList: (req) => req.method === 'OPTIONS',
+    keyGenerator: (req) => {
+      const urlPath = (req.url || '/').split('?')[0] || '/';
+      return `${req.ip || 'local'}:${req.method}:${urlPath}`;
+    },
+    onExceeded: () => {
       counters.rateLimitRejectionsTotal += 1;
-      const retrySec = Math.max(1, Math.ceil((entry.resetAtMs - now) / 1000));
-      reply.header('Retry-After', String(retrySec));
-      reply.code(429).send({
+    },
+    errorResponseBuilder: (req, context) => {
+      const retryAfterSeconds = Math.max(1, Math.ceil(context.ttl / 1000));
+      return {
+        statusCode: context.statusCode,
         error: 'ERR_RATE_LIMIT_EXCEEDED',
-        retryAfterSeconds: retrySec,
+        message: `Rate limit exceeded, retry in ${context.after}`,
+        retryAfterSeconds,
         requestId: req.id
-      });
-      return reply;
+      };
     }
   });
 
@@ -280,7 +264,16 @@ export async function buildServer(opts?: {
     });
   }
 
-  registerApiRoutes(app, { pool, ledger, evidence, seed, counters, startedAtMs });
+  registerApiRoutes(app, {
+    pool,
+    ledger,
+    evidence,
+    seed,
+    counters,
+    startedAtMs,
+    probeRateLimitMax: config.probeRateLimitMax,
+    probeRateLimitTimeWindow: config.probeRateLimitTimeWindow
+  });
 
   // Serve built frontend static assets in single-container production deployments
   if (config.serveStaticDir && existsSync(config.serveStaticDir)) {

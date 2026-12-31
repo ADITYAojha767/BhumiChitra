@@ -185,4 +185,76 @@ describe('Post-Deploy Hardening: Auditor API PII/Valuation Masking, Prod Config 
     expect(limited.headers['x-ratelimit-remaining']).toBe('0');
     expect(limited.json<{ error: string }>().error).toBe('ERR_RATE_LIMIT_EXCEEDED');
   });
+
+  it('enforces @fastify/rate-limit defaults (global max=120 / 1 minute), returns 429 on burst, and isolates /readyz + /metrics via tunable config.rateLimit', async () => {
+    const defaultCfg = loadServerConfig({
+      NODE_ENV: 'production',
+      PGLITE_DATA_DIR: 'memory://',
+      OUTBOX_POLL_INTERVAL_MS: '0',
+      EVIDENCE_ENCRYPTION_KEY_HEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    });
+    expect(defaultCfg.rateLimitMaxRequests).toBe(120);
+    expect(defaultCfg.rateLimitTimeWindow).toBe('1 minute');
+    expect(defaultCfg.probeRateLimitMax).toBe(600);
+    expect(defaultCfg.probeRateLimitTimeWindow).toBe('1 minute');
+
+    const srv = await buildServer({ config: defaultCfg });
+    servers.push(srv);
+
+    // Burst 125 requests on /api/health: first 120 pass, remaining 5 receive 429
+    let okCount = 0;
+    let throttledCount = 0;
+    for (let i = 0; i < 125; i++) {
+      const res = await srv.app.inject({ method: 'GET', url: '/api/health' });
+      if (res.statusCode === 200) {
+        okCount += 1;
+      } else if (res.statusCode === 429) {
+        throttledCount += 1;
+        expect(res.json<{ error: string }>().error).toBe('ERR_RATE_LIMIT_EXCEEDED');
+        expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      }
+    }
+    expect(okCount).toBe(120);
+    expect(throttledCount).toBe(5);
+
+    // Health and metrics probes stay healthy (200) even after /api/health hits 429
+    const [hz, rz, mj] = await Promise.all([
+      srv.app.inject({ method: 'GET', url: '/healthz' }),
+      srv.app.inject({ method: 'GET', url: '/readyz' }),
+      srv.app.inject({ method: 'GET', url: '/metrics' })
+    ]);
+    expect(hz.statusCode).toBe(200);
+    expect(rz.statusCode).toBe(200);
+    expect(rz.headers['x-ratelimit-limit']).toBe('600');
+    expect(mj.statusCode).toBe(200);
+    expect(mj.headers['x-ratelimit-limit']).toBe('600');
+
+    // Verify per-route PROBE_RATE_LIMIT_MAX / PROBE_RATE_LIMIT_TIME_WINDOW tuning
+    const tunedSrv = await buildServer({
+      config: loadServerConfig({
+        NODE_ENV: 'production',
+        PGLITE_DATA_DIR: 'memory://',
+        OUTBOX_POLL_INTERVAL_MS: '0',
+        EVIDENCE_ENCRYPTION_KEY_HEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        RATE_LIMIT_MAX_REQUESTS: '2',
+        PROBE_RATE_LIMIT_MAX: '4',
+        PROBE_RATE_LIMIT_TIME_WINDOW: '30 seconds'
+      })
+    });
+    servers.push(tunedSrv);
+
+    for (let i = 0; i < 4; i++) {
+      const r = await tunedSrv.app.inject({ method: 'GET', url: '/readyz' });
+      expect(r.statusCode).toBe(200);
+      expect(r.headers['x-ratelimit-limit']).toBe('4');
+    }
+    const readyzOver = await tunedSrv.app.inject({ method: 'GET', url: '/readyz' });
+    expect(readyzOver.statusCode).toBe(429);
+
+    // /metrics has its own child store and still passes up to 4 requests
+    const metricsOk = await tunedSrv.app.inject({ method: 'GET', url: '/metrics' });
+    expect(metricsOk.statusCode).toBe(200);
+    expect(metricsOk.headers['x-ratelimit-limit']).toBe('4');
+    expect(metricsOk.headers['x-ratelimit-remaining']).toBe('3');
+  });
 });
