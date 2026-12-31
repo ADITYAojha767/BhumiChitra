@@ -927,7 +927,9 @@ export async function mountBhumiChitraWorkbench(
                 const binding = getActiveBinding();
                 const chal = await issueBoundChallengeFor(binding.sessionId, binding.actorId);
                 const ts = Date.now();
-                const rand = Math.random().toString(16).slice(2, 7);
+                const randBytes = new Uint8Array(4);
+                globalThis.crypto.getRandomValues(randBytes);
+                const rand = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('');
                 const outboxId = `outbox-live-${ts}-${rand}`;
                 const keyId = getCurrentActiveKeyId(binding.actorId, binding.keyId);
                 const res = await backendClient.submitTransfer({
